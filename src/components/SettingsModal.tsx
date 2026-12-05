@@ -451,19 +451,19 @@ export function SettingsModal({
               <span>Про програму</span>
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-              {/* Program Logo on light contrast surface */}
-              <div className="shrink-0 bg-[#F3F4F6] rounded-md px-3.5 py-2.5 flex items-center justify-center border border-[#2A475E]/40">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-5">
+              {/* Program Logo directly on interface background */}
+              <div className="shrink-0 flex items-center justify-center">
                 {!logoFailed ? (
                   <img
                     src={APP_LOGO_PATH}
                     alt="FolderCreator logo"
                     referrerPolicy="no-referrer"
                     onError={() => setLogoFailed(true)}
-                    className="w-36 h-auto object-contain"
+                    className="w-52 h-auto object-contain select-none"
                   />
                 ) : (
-                  <span className="font-display font-bold text-base text-[#1F2429]">
+                  <span className="font-display font-bold text-lg text-[#F3F4F6]">
                     FolderCreator
                   </span>
                 )}

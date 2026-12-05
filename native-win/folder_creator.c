@@ -19,11 +19,16 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION       L"1.0.1"
-#define APP_LAST_UPDATED  L"05.12.2026, 00:27"
+#define APP_VERSION       L"1.0.3"
+#define APP_LAST_UPDATED  L"05.12.2026, 01:05"
 #define APP_DEVELOPER     L"Developed by Artem Leonidovych"
 #define OFFICIAL_GH_REPO  L"ArtemLeonidovych/FolderCreator"
 #define WM_APP_UPD_DONE   (WM_APP + 1)
+
+#define LOGO_SM_W         72
+#define LOGO_SM_H         62
+#define LOGO_CARD_W       176
+#define LOGO_CARD_H       152
 
 // Dynamic Steam Palette (customizable & persisted to FolderCreator.ini)
 static COLORREF g_colShell      = RGB(23, 26, 33);
@@ -962,14 +967,14 @@ static void delete_selected_row(void) {
 static void layout_controls(int W, int H) {
     if (W < 640 || H < 460) return;
 
-    int headerH = sc(52);
+    int headerH = sc(68);
     int margin = sc(12);
     int gap = sc(12);
 
-    // Top bar single consolidated Settings button (v1.0.1)
+    // Top bar Settings button without version info
     int btnH = sc(30);
     int btnY = (headerH - btnH) / 2;
-    int setW = sc(172);
+    int setW = sc(124);
     MoveWindow(g_btnSettings, W - margin - setW, btnY, setW, btnH, TRUE);
 
     int leftW = (int)(W * 0.40);
@@ -1364,9 +1369,51 @@ static DWORD WINAPI startup_update_thread(LPVOID param) {
 }
 
 // =========================================================================
+// TRANSPARENT ALPHA BITMAP HELPER (TRUE INTERFACE-BACKGROUND BLENDING)
+// =========================================================================
+static HBITMAP create_alpha_bitmap_from_rc(HINSTANCE hInst, int resId, int w, int h) {
+    HRSRC hRes = FindResourceW(hInst, MAKEINTRESOURCEW(resId), RT_RCDATA);
+    if (!hRes) return NULL;
+    DWORD sz = SizeofResource(hInst, hRes);
+    if (sz < (DWORD)(w * h * 4)) return NULL;
+    HGLOBAL hData = LoadResource(hInst, hRes);
+    if (!hData) return NULL;
+    const void *pixels = LockResource(hData);
+    if (!pixels) return NULL;
+
+    BITMAPINFO bmi = {0};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h; // top-down DIB
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = NULL;
+    HDC screenDc = GetDC(NULL);
+    HBITMAP hBmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    ReleaseDC(NULL, screenDc);
+
+    if (hBmp && bits) {
+        memcpy(bits, pixels, (size_t)w * (size_t)h * 4);
+    }
+    return hBmp;
+}
+
+static void draw_alpha_bitmap(HDC hdc, HBITMAP hBmp, int dstX, int dstY, int dstW, int dstH, int srcW, int srcH) {
+    if (!hBmp) return;
+    HDC memDc = CreateCompatibleDC(hdc);
+    HBITMAP oldBmp = (HBITMAP)SelectObject(memDc, hBmp);
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    AlphaBlend(hdc, dstX, dstY, dstW, dstH, memDc, 0, 0, srcW, srcH, bf);
+    SelectObject(memDc, oldBmp);
+    DeleteDC(memDc);
+}
+
+// =========================================================================
 // UNIFIED SETTINGS MODAL WITH SMOOTH ACCORDION ("Інтерфейс", "Оновлення") & "Про програму"
 // =========================================================================
-#define SETTINGS_W 486
+#define SETTINGS_W 520
 #define IFACE_MAX_H 356
 #define UPD_MAX_H 156
 
@@ -1452,12 +1499,12 @@ static void layout_settings_dialog(HWND hwnd) {
     }
     y = updBottom + 12;
 
-    // 3. About Card Bounds (painted in WM_PAINT with FolderCreator logo)
+    // 3. About Card Bounds (painted in WM_PAINT with transparent FolderCreator logo)
     s_aboutCardRc.left = pad;
     s_aboutCardRc.top = y;
     s_aboutCardRc.right = pad + cw;
-    s_aboutCardRc.bottom = y + 134;
-    y += 146;
+    s_aboutCardRc.bottom = y + 172;
+    y += 184;
 
     // 4. Footer Ready Button
     MoveWindow(s_sc.btnOk, pad + cw - 150, y, 150, 32, FALSE);
@@ -1616,40 +1663,36 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             FillRect(hdc, &s_aboutCardRc, g_brWell);
             FrameRect(hdc, &s_aboutCardRc, g_brBorder);
 
-            // Draw FolderCreator_logo_transparent card bitmap
-            RECT logoBox = { s_aboutCardRc.left + 10, s_aboutCardRc.top + 10, s_aboutCardRc.left + 150, s_aboutCardRc.top + 124 };
+            // Draw larger transparent FolderCreator logo directly on interface well background
+            int logoX = s_aboutCardRc.left + 12;
+            int logoY = s_aboutCardRc.top + 10;
             if (g_bmpLogoCard) {
-                HDC memDc = CreateCompatibleDC(hdc);
-                HBITMAP oldBmp = (HBITMAP)SelectObject(memDc, g_bmpLogoCard);
-                BitBlt(hdc, logoBox.left, logoBox.top, 140, 114, memDc, 0, 0, SRCCOPY);
-                SelectObject(memDc, oldBmp);
-                DeleteDC(memDc);
-                FrameRect(hdc, &logoBox, g_brBorder);
+                draw_alpha_bitmap(hdc, g_bmpLogoCard, logoX, logoY, LOGO_CARD_W, LOGO_CARD_H, LOGO_CARD_W, LOGO_CARD_H);
             }
 
             SetBkMode(hdc, TRANSPARENT);
-            int tx = logoBox.right + 12;
-            int tr = s_aboutCardRc.right - 10;
+            int tx = logoX + LOGO_CARD_W + 14;
+            int tr = s_aboutCardRc.right - 12;
 
             HFONT oldF = (HFONT)SelectObject(hdc, g_fontBold);
             SetTextColor(hdc, g_colCyan);
-            RECT rHdr = { tx, s_aboutCardRc.top + 10, tr, s_aboutCardRc.top + 30 };
+            RECT rHdr = { tx, s_aboutCardRc.top + 14, tr, s_aboutCardRc.top + 36 };
             DrawTextW(hdc, L"Про програму · v" APP_VERSION, -1, &rHdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             SelectObject(hdc, g_fontUi);
             SetTextColor(hdc, g_colMuted);
-            RECT rDesc = { tx, s_aboutCardRc.top + 32, tr, s_aboutCardRc.top + 84 };
+            RECT rDesc = { tx, s_aboutCardRc.top + 40, tr, s_aboutCardRc.top + 112 };
             DrawTextW(hdc,
                 L"Портативна утиліта у стилі Steam для масового створення папок зі списку чи через кому.",
                 -1, &rDesc, DT_LEFT | DT_WORDBREAK);
 
             SetTextColor(hdc, g_colText);
-            RECT rMeta = { tx, s_aboutCardRc.top + 86, tr, s_aboutCardRc.top + 106 };
+            RECT rMeta = { tx, s_aboutCardRc.top + 116, tr, s_aboutCardRc.top + 136 };
             DrawTextW(hdc, L"Апдейт: " APP_LAST_UPDATED, -1, &rMeta, DT_LEFT | DT_SINGLELINE);
 
             SelectObject(hdc, g_fontBold);
             SetTextColor(hdc, g_colText);
-            RECT rDev = { tx, s_aboutCardRc.top + 106, tr, s_aboutCardRc.top + 126 };
+            RECT rDev = { tx, s_aboutCardRc.top + 138, tr, s_aboutCardRc.top + 160 };
             DrawTextW(hdc, APP_DEVELOPER, -1, &rDev, DT_LEFT | DT_SINGLELINE);
 
             SelectObject(hdc, oldF);
@@ -1849,6 +1892,8 @@ static void open_settings_dialog(void) {
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = SettingsWndProc;
         wc.hInstance = hInst;
+        wc.hIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+        wc.hIconSm = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
         wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
         wc.lpszClassName = L"FolderCreatorSettingsWnd";
         RegisterClassExW(&wc);
@@ -1896,11 +1941,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             rebuild_fonts_and_brushes();
 
             HINSTANCE hInst = GetModuleHandle(NULL);
-            g_bmpLogoSm = (HBITMAP)LoadImageW(hInst, MAKEINTRESOURCEW(10), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
-            g_bmpLogoCard = (HBITMAP)LoadImageW(hInst, MAKEINTRESOURCEW(11), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+            g_bmpLogoSm = create_alpha_bitmap_from_rc(hInst, 10, LOGO_SM_W, LOGO_SM_H);
+            g_bmpLogoCard = create_alpha_bitmap_from_rc(hInst, 11, LOGO_CARD_W, LOGO_CARD_H);
 
-            // Top Header Consolidated Settings Button
-            g_btnSettings = make_button(hwnd, L"Налаштування · v" APP_VERSION, IDC_BTN_SETTINGS);
+            // Top Header Consolidated Settings Button (without version number)
+            g_btnSettings = make_button(hwnd, L"Налаштування", IDC_BTN_SETTINGS);
 
             // Left Controls
             g_lblLeftHdr = make_label(hwnd, L"1. Вхідний список папок (стовпцем або через кому)", g_fontBold);
@@ -2065,7 +2110,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int W = rc.right - rc.left;
             int H = rc.bottom - rc.top;
 
-            int headerH = sc(52);
+            int headerH = sc(68);
             RECT hdr = {0, 0, W, headerH};
             FillRect(hdc, &hdr, g_brShell);
 
@@ -2075,28 +2120,23 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int logoX = sc(14);
             int textStartX = sc(16);
             if (g_bmpLogoSm) {
-                int lw = sc(48);
-                int lh = sc(38);
+                int lw = sc(LOGO_SM_W);
+                int lh = sc(LOGO_SM_H);
                 int ly = (headerH - lh) / 2;
-                HDC memDc = CreateCompatibleDC(hdc);
-                HBITMAP oldBmp = (HBITMAP)SelectObject(memDc, g_bmpLogoSm);
-                SetStretchBltMode(hdc, HALFTONE);
-                StretchBlt(hdc, logoX, ly, lw, lh, memDc, 0, 0, 48, 38, SRCCOPY);
-                SelectObject(memDc, oldBmp);
-                DeleteDC(memDc);
-                textStartX = logoX + lw + sc(10);
+                draw_alpha_bitmap(hdc, g_bmpLogoSm, logoX, ly, lw, lh, LOGO_SM_W, LOGO_SM_H);
+                textStartX = logoX + lw + sc(14);
             }
 
             SetBkMode(hdc, TRANSPARENT);
             HFONT oldF = (HFONT)SelectObject(hdc, g_fontTitle);
             SetTextColor(hdc, g_colText);
-            RECT rBrand = {textStartX, sc(10), textStartX + sc(180), headerH - sc(10)};
+            RECT rBrand = {textStartX, sc(12), textStartX + sc(190), headerH - sc(12)};
             DrawTextW(hdc, L"FOLDERCREATOR", -1, &rBrand, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             SelectObject(hdc, g_fontUi);
             SetTextColor(hdc, g_colCyan);
-            RECT rSub = {textStartX + sc(168), sc(12), textStartX + sc(480), headerH - sc(10)};
-            DrawTextW(hdc, L"v" APP_VERSION L" · " APP_DEVELOPER, -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            RECT rSub = {textStartX + sc(174), sc(14), textStartX + sc(480), headerH - sc(12)};
+            DrawTextW(hdc, APP_DEVELOPER, -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             SelectObject(hdc, oldF);
 
             int margin = sc(12), gap = sc(12);
@@ -2323,12 +2363,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icc);
 
+    HICON hBigIcon = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+    HICON hSmIcon  = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInstance;
-    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(1));
-    wc.hIconSm = LoadIconW(hInstance, MAKEINTRESOURCEW(1));
+    wc.hIcon = hBigIcon ? hBigIcon : LoadIconW(hInstance, MAKEINTRESOURCEW(1));
+    wc.hIconSm = hSmIcon ? hSmIcon : LoadIconW(hInstance, MAKEINTRESOURCEW(1));
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground = NULL;
     wc.lpszClassName = L"FolderCreatorSteamWin32";
@@ -2342,6 +2385,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
         CW_USEDEFAULT, CW_USEDEFAULT, 1180, 730,
         NULL, NULL, hInstance, NULL
     );
+
+    if (hBigIcon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)hBigIcon);
+    if (hSmIcon) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hSmIcon);
 
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);

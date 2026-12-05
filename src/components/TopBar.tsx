@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Download, Settings } from 'lucide-react';
-import { APP_LOGO_PATH, APP_VERSION } from '../config/appMeta';
+import { APP_LOGO_PATH } from '../config/appMeta';
 
 export type AppViewMode = 'mass' | 'tree' | 'blueprints' | 'portable';
 
@@ -34,28 +34,27 @@ export function TopBar({
         backgroundColor: 'var(--fc-shell)',
         borderColor: 'var(--fc-border)',
       }}
-      className="h-14 shrink-0 border-b px-4 lg:px-6 flex items-center justify-between gap-6"
+      className="h-[68px] shrink-0 border-b px-4 lg:px-6 flex items-center justify-between gap-6"
     >
-      {/* Zone 1: Brand Logo */}
+      {/* Zone 1: Transparent Brand Logo directly on interface background */}
       <button
         type="button"
         onClick={() => onSelectView('mass')}
-        className="flex items-center gap-2.5 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#66C0F4] rounded"
+        className="flex items-center hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#66C0F4] rounded"
       >
-        {!logoFailed && (
-          <span className="inline-flex items-center justify-center bg-[#F3F4F6] rounded px-1.5 py-0.5 shrink-0">
-            <img
-              src={APP_LOGO_PATH}
-              alt="FolderCreator"
-              referrerPolicy="no-referrer"
-              onError={() => setLogoFailed(true)}
-              className="h-8 w-auto object-contain"
-            />
+        {!logoFailed ? (
+          <img
+            src={APP_LOGO_PATH}
+            alt="FolderCreator"
+            referrerPolicy="no-referrer"
+            onError={() => setLogoFailed(true)}
+            className="h-[58px] w-auto object-contain select-none"
+          />
+        ) : (
+          <span className="font-display text-lg font-bold tracking-tight text-[#F3F4F6]">
+            FolderCreator
           </span>
         )}
-        <span className="font-display text-lg font-bold tracking-tight text-[#F3F4F6]">
-          FolderCreator
-        </span>
       </button>
 
       {/* Zone 2: Clean Workspace Navigation */}
@@ -68,7 +67,7 @@ export function TopBar({
               type="button"
               onClick={() => onSelectView(item.id)}
               style={isActive ? { color: 'var(--fc-accent)' } : undefined}
-              className={`relative py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#66C0F4] ${
+              className={`relative py-5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#66C0F4] ${
                 isActive ? '' : 'text-[#ACB2B8] hover:text-[#F3F4F6]'
               }`}
             >
@@ -85,24 +84,18 @@ export function TopBar({
         })}
       </nav>
 
-      {/* Zone 3: Settings (with Updates & About inside) + ZIP Export */}
+      {/* Zone 3: Settings (without version text) + ZIP Export */}
       <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"
           onClick={onOpenSettings}
           title="Налаштування, оновлення та відомості про програму"
-          aria-label={`Налаштування (версія ${APP_VERSION})`}
+          aria-label="Налаштування"
           style={{ borderColor: 'var(--fc-border)' }}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#ACB2B8] hover:text-white bg-[#202F42]/80 hover:bg-[#2A475E] border rounded transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#ACB2B8] hover:text-white bg-[#202F42]/80 hover:bg-[#2A475E] border rounded transition-colors whitespace-nowrap shrink-0"
         >
           <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span className="hidden md:inline">Налаштування</span>
-          <span
-            style={{ color: 'var(--fc-accent)' }}
-            className="font-mono text-[11px]"
-          >
-            v{APP_VERSION}
-          </span>
         </button>
 
         <button

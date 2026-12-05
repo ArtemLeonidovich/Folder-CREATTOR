@@ -1,9 +1,9 @@
-export const APP_VERSION = '1.0.1';
-export const APP_LAST_UPDATED = '05.12.2026, 00:27';
+export const APP_VERSION = '1.0.3';
+export const APP_LAST_UPDATED = '05.12.2026, 01:05';
 export const APP_DEVELOPER = 'Developed by Artem Leonidovych';
 export const OFFICIAL_GITHUB_REPO = 'ArtemLeonidovych/FolderCreator';
 
-export const APP_LOGO_PATH = '/assets/aistudio/FolderCreator_logo_transparent_84d660c6.png';
+export const APP_LOGO_PATH = '/assets/aistudio/FolderCreator_logo_transparent_70d389ec.png';
 export const APP_ICON_PATH = '/assets/aistudio/FolderCreator_app_icon_transparent_ee7785ca.png';
 
 export interface PanelColors {

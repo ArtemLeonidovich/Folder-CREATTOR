@@ -7,22 +7,20 @@
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-    /* Steam Client Palette Tokens */
-    --steam-shell: #171A21;
-    --steam-canvas: #1B2838;
-    --steam-panel: #16202D;
-    --steam-surface: #202F42;
-    --steam-well: #0E141B;
-    --steam-border: #2A475E;
-    --steam-cyan: #66C0F4;
-    --steam-blue: #1A9FFF;
-    --steam-green: #5BA32B;
-    --steam-green-hover: #6CBE35;
+    /* Configurable Steam Panel Palette */
+    --fc-shell: #171A21;
+    --fc-canvas: #1B2838;
+    --fc-left-panel: #16202D;
+    --fc-right-panel: #16202D;
+    --fc-well: #0E141B;
+    --fc-border: #2A475E;
+    --fc-accent: #66C0F4;
+    --fc-create-btn: #5BA32B;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: var(--steam-canvas);
+    background-color: var(--fc-canvas);
     color: #E5E7EB;
     overflow-x: hidden;
   }
@@ -42,11 +40,11 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #0E141B;
+  background: var(--fc-well);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2A475E;
+  background: var(--fc-border);
   border-radius: 3px;
 }
 

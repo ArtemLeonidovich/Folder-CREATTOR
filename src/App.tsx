@@ -3,9 +3,12 @@ import { BlueprintsGallery } from './components/BlueprintsGallery';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MassFolderCreator } from './components/MassFolderCreator';
 import { PortableExeView } from './components/PortableExeView';
+import { SettingsModal } from './components/SettingsModal';
 import { SidebarConfig } from './components/SidebarConfig';
-import { AppViewMode, TopBar } from './components/TopBar';
+import { TopBar, AppViewMode } from './components/TopBar';
 import { TreeCanvas } from './components/TreeCanvas';
+import { AppSettings, DEFAULT_APP_SETTINGS, DEFAULT_PANEL_COLORS } from './config/appMeta';
+import { checkOfficialGithubRelease, GithubReleaseInfo } from './utils/githubUpdate';
 import { BUILTIN_BLUEPRINTS, cloneTreeWithFreshIds } from './data/blueprints';
 import {
   Blueprint,
@@ -36,6 +39,7 @@ import {
 import { downloadFoldersZip } from './utils/windowsFolderOps';
 
 const STORAGE_CUSTOM_BPS = 'foldercreator_custom_blueprints_v1';
+const STORAGE_SETTINGS = 'foldercreator_settings_v1';
 
 const DEFAULT_VARIABLES: TemplateVariable[] = [
   { id: 'var-1', key: 'project_name', value: 'aurora-studio' },
@@ -47,6 +51,27 @@ const DEFAULT_VARIABLES: TemplateVariable[] = [
 export default function App() {
   const [activeView, setActiveView] = useState<AppViewMode>('mass');
   const [theme, setTheme] = useState<'light' | 'dark'>('dark');
+
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_SETTINGS);
+      if (!raw) return DEFAULT_APP_SETTINGS;
+      const parsed = JSON.parse(raw) as Partial<AppSettings>;
+      return {
+        uiScale: parsed.uiScale ?? 100,
+        autoCheckUpdates: parsed.autoCheckUpdates ?? DEFAULT_APP_SETTINGS.autoCheckUpdates,
+        colors: {
+          ...DEFAULT_PANEL_COLORS,
+          ...(parsed.colors || {}),
+        },
+      };
+    } catch {
+      return DEFAULT_APP_SETTINGS;
+    }
+  });
+
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [startupReleaseInfo, setStartupReleaseInfo] = useState<GithubReleaseInfo | null>(null);
 
   // Mass Creator synced state for TopBar ZIP export
   const [massExportState, setMassExportState] = useState<{
@@ -98,6 +123,25 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    const rootEl = document.documentElement;
+    rootEl.style.fontSize = `${(settings.uiScale / 100) * 16}px`;
+    rootEl.style.setProperty('--fc-shell', settings.colors.shell);
+    rootEl.style.setProperty('--fc-canvas', settings.colors.canvas);
+    rootEl.style.setProperty('--fc-left-panel', settings.colors.leftPanel);
+    rootEl.style.setProperty('--fc-right-panel', settings.colors.rightPanel);
+    rootEl.style.setProperty('--fc-well', settings.colors.well);
+    rootEl.style.setProperty('--fc-border', settings.colors.border);
+    rootEl.style.setProperty('--fc-accent', settings.colors.accent);
+    rootEl.style.setProperty('--fc-create-btn', settings.colors.createBtn);
+
+    try {
+      localStorage.setItem(STORAGE_SETTINGS, JSON.stringify(settings));
+    } catch {
+      // Ignore storage failures
+    }
+  }, [settings]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(STORAGE_CUSTOM_BPS, JSON.stringify(customBlueprints));
     } catch {
@@ -111,6 +155,23 @@ export default function App() {
       setStatusNotice((curr) => (curr === msg ? null : curr));
     }, 3400);
   }, []);
+
+  useEffect(() => {
+    if (!settings.autoCheckUpdates) return;
+    let cancelled = false;
+    checkOfficialGithubRelease().then((res) => {
+      if (cancelled) return;
+      if (res.ok && res.releaseInfo) {
+        setStartupReleaseInfo(res.releaseInfo);
+        if (res.releaseInfo.isNewer) {
+          showNotice(`Доступне оновлення ${res.releaseInfo.tag} у Налаштуваннях`);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.autoCheckUpdates, showNotice]);
 
   const handleSyncExternalFolders = useCallback(
     (drive: string, subPath: string, folders: string[]) => {
@@ -265,12 +326,16 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen h-screen flex flex-col bg-[#1B2838] text-[#E5E7EB]">
+    <div
+      style={{ backgroundColor: 'var(--fc-canvas)' }}
+      className="min-h-screen h-screen flex flex-col text-[#E5E7EB]"
+    >
       <TopBar
         activeView={activeView}
         onSelectView={setActiveView}
         onDownloadZip={handleDownloadZip}
         isExportingZip={isExportingZip}
+        onOpenSettings={() => setIsSettingsOpen(true)}
       />
 
       {activeView === 'mass' && (
@@ -370,11 +435,24 @@ export default function App() {
 
       {activeView === 'portable' && <PortableExeView onNotify={showNotice} />}
 
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        settings={settings}
+        onChangeSettings={setSettings}
+        initialReleaseInfo={startupReleaseInfo}
+        onClose={() => setIsSettingsOpen(false)}
+      />
+
       {statusNotice && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-50 px-4 py-2.5 text-xs font-medium bg-[#171A21] text-[#66C0F4] rounded border border-[#2A475E] shadow-lg"
+          style={{
+            backgroundColor: 'var(--fc-shell)',
+            borderColor: 'var(--fc-border)',
+            color: 'var(--fc-accent)',
+          }}
+          className="fixed bottom-4 right-4 z-50 px-4 py-2.5 text-xs font-medium rounded border shadow-lg"
         >
           {statusNotice}
         </div>

@@ -19,6 +19,11 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
+import {
+  APP_DEVELOPER,
+  APP_LAST_UPDATED,
+  APP_VERSION,
+} from '../config/appMeta';
 import { downloadDirectPortableExe } from '../utils/portableExeBuilder';
 import {
   CreateMethod,
@@ -344,14 +349,26 @@ export function MassFolderCreator({
   );
 
   return (
-    <main className="flex-1 min-h-0 overflow-y-auto bg-[#1B2838]">
+    <main
+      style={{ backgroundColor: 'var(--fc-canvas)' }}
+      className="flex-1 min-h-0 overflow-y-auto"
+    >
       <div className="max-w-[1440px] mx-auto px-4 lg:px-6 py-5 space-y-5">
         {/* Main 2-Column Steam Workbench */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
           {/* LEFT PANEL: Input List / Comma-Separated + Numbering */}
-          <section className="lg:col-span-5 flex flex-col bg-[#16202D] border border-[#2A475E] rounded-lg overflow-hidden">
+          <section
+            style={{
+              backgroundColor: 'var(--fc-left-panel)',
+              borderColor: 'var(--fc-border)',
+            }}
+            className="lg:col-span-5 flex flex-col border rounded-lg overflow-hidden"
+          >
             {/* Panel Header */}
-            <div className="px-4 py-3 bg-[#1B2838]/70 border-b border-[#2A475E] flex flex-wrap items-center justify-between gap-2">
+            <div
+              style={{ borderColor: 'var(--fc-border)' }}
+              className="px-4 py-3 bg-black/15 border-b flex flex-wrap items-center justify-between gap-2"
+            >
               <div>
                 <h1 className="font-display text-sm font-semibold text-[#F3F4F6]">
                   1. Вхідний список папок
@@ -456,7 +473,11 @@ export function MassFolderCreator({
                 rows={9}
                 aria-label="Список назв папок"
                 placeholder={`Вставте назви папок:\nДокументи\nФотографії\nВідео\n\nабо через кому:\nПапка1, Папка2, Папка3`}
-                className="w-full p-3.5 text-sm font-mono leading-relaxed bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] placeholder:text-[#5B6B7C] focus:outline-none resize-y min-h-[190px]"
+                style={{
+                  backgroundColor: 'var(--fc-well)',
+                  borderColor: 'var(--fc-border)',
+                }}
+                className="w-full p-3.5 text-sm font-mono leading-relaxed border focus:border-[#66C0F4] rounded text-[#F3F4F6] placeholder:text-[#5B6B7C] focus:outline-none resize-y min-h-[190px]"
               />
               <p className="text-xs text-[#8F98A0]">
                 Підтримуються підпапки через скісну риску, наприклад: <code className="font-mono text-[#66C0F4]">Проєкт/Макет</code>
@@ -804,9 +825,18 @@ export function MassFolderCreator({
           </section>
 
           {/* RIGHT PANEL: Drive Selection + Editable Preview + Create Button */}
-          <section className="lg:col-span-7 flex flex-col bg-[#16202D] border border-[#2A475E] rounded-lg overflow-hidden">
+          <section
+            style={{
+              backgroundColor: 'var(--fc-right-panel)',
+              borderColor: 'var(--fc-border)',
+            }}
+            className="lg:col-span-7 flex flex-col border rounded-lg overflow-hidden"
+          >
             {/* Windows Drive & Target Path Header */}
-            <div className="p-4 bg-[#1B2838]/70 border-b border-[#2A475E] space-y-3.5">
+            <div
+              style={{ borderColor: 'var(--fc-border)' }}
+              className="p-4 bg-black/15 border-b space-y-3.5"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display text-sm font-semibold text-[#F3F4F6]">
@@ -1036,7 +1066,13 @@ export function MassFolderCreator({
             </div>
 
             {/* Bottom Action Bar with Steam Green "Створити" Button */}
-            <div className="p-4 border-t border-[#2A475E] bg-[#171A21] space-y-3">
+            <div
+              style={{
+                backgroundColor: 'var(--fc-shell)',
+                borderColor: 'var(--fc-border)',
+              }}
+              className="p-4 border-t space-y-3"
+            >
               {/* Method selector + Primary Create CTA */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1 flex-1 min-w-0">
@@ -1092,7 +1128,8 @@ export function MassFolderCreator({
                     type="button"
                     onClick={handleExecuteCreate}
                     disabled={isCreating || activeFolderNames.length === 0}
-                    className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-[#5BA32B] hover:bg-[#6CBE35] active:bg-[#4E8E24] disabled:opacity-50 rounded shadow-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6CBE35]"
+                    style={{ backgroundColor: 'var(--fc-create-btn)' }}
+                    className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-white hover:brightness-110 active:brightness-95 disabled:opacity-50 rounded shadow-sm transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6CBE35]"
                   >
                     <FolderPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>
@@ -1153,11 +1190,17 @@ export function MassFolderCreator({
         </div>
 
         {/* Helpful Quick Guide Strip (clean single-elevation Steam footer strip) */}
-        <section className="px-4 py-3 bg-[#16202D] border border-[#2A475E]/70 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs text-[#8F98A0]">
+        <section
+          style={{
+            backgroundColor: 'var(--fc-shell)',
+            borderColor: 'var(--fc-border)',
+          }}
+          className="px-4 py-3 border rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs text-[#8F98A0]"
+        >
           <div className="flex items-center gap-2">
-            <Info className="w-3.5 h-3.5 text-[#66C0F4] shrink-0" aria-hidden="true" />
+            <Info className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--fc-accent)' }} aria-hidden="true" />
             <span>
-              Для миттєвого створення на вибраному диску Windows (<code className="font-mono text-[#66C0F4]">{driveLetter}:\</code>) натисніть <strong className="text-[#F3F4F6]">Створити</strong> та запустіть завантажений <code className="font-mono text-[#66C0F4]">.bat</code> файл, або завантажте автономний Windows-файл{' '}
+              Для миттєвого створення на вибраному диску Windows (<code className="font-mono" style={{ color: 'var(--fc-accent)' }}>{driveLetter}:\</code>) натисніть <strong className="text-[#F3F4F6]">Створити</strong> та запустіть <code className="font-mono" style={{ color: 'var(--fc-accent)' }}>.bat</code> або завантажте{' '}
               <button
                 type="button"
                 onClick={() => {
@@ -1172,7 +1215,7 @@ export function MassFolderCreator({
             </span>
           </div>
           <span className="font-mono text-[#ACB2B8] tabular-nums shrink-0">
-            UTF-8 · Windows 10 / 11
+            v{APP_VERSION} · {APP_LAST_UPDATED} · {APP_DEVELOPER}
           </span>
         </section>
       </div>

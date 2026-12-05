@@ -9,31 +9,46 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <winhttp.h>
 #include <wchar.h>
 #include <wctype.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdbool.h>
 
-// Steam Desktop Palette
-#define COL_SHELL   RGB(23, 26, 33)
-#define COL_CANVAS  RGB(27, 40, 56)
-#define COL_PANEL   RGB(22, 32, 45)
-#define COL_SURFACE RGB(32, 47, 66)
-#define COL_WELL    RGB(14, 20, 27)
-#define COL_BORDER  RGB(42, 71, 94)
-#define COL_CYAN    RGB(102, 192, 244)
-#define COL_BLUE    RGB(26, 159, 255)
-#define COL_GREEN   RGB(91, 163, 43)
-#define COL_GREEN_H RGB(108, 190, 53)
-#define COL_TEXT    RGB(243, 244, 246)
-#define COL_MUTED   RGB(172, 178, 184)
-#define COL_SUB     RGB(143, 152, 160)
+#define APP_VERSION       L"1.0.1"
+#define APP_LAST_UPDATED  L"05.12.2026, 00:27"
+#define APP_DEVELOPER     L"Developed by Artem Leonidovych"
+#define OFFICIAL_GH_REPO  L"ArtemLeonidovych/FolderCreator"
+#define WM_APP_UPD_DONE   (WM_APP + 1)
+
+// Dynamic Steam Palette (customizable & persisted to FolderCreator.ini)
+static COLORREF g_colShell      = RGB(23, 26, 33);
+static COLORREF g_colCanvas     = RGB(27, 40, 56);
+static COLORREF g_colLeftPanel  = RGB(22, 32, 45);
+static COLORREF g_colRightPanel = RGB(22, 32, 45);
+static COLORREF g_colSurface    = RGB(32, 47, 66);
+static COLORREF g_colWell       = RGB(14, 20, 27);
+static COLORREF g_colBorder     = RGB(42, 71, 94);
+static COLORREF g_colCyan       = RGB(102, 192, 244);
+static COLORREF g_colBlue       = RGB(26, 159, 255);
+static COLORREF g_colGreen      = RGB(91, 163, 43);
+static COLORREF g_colText       = RGB(243, 244, 246);
+static COLORREF g_colMuted      = RGB(172, 178, 184);
+
+static int g_uiScale = 100; // 85, 100, 115, 130
+static bool g_autoUpdate = true;
+static wchar_t g_iniPath[MAX_PATH] = L"";
+static HBITMAP g_bmpLogoSm = NULL;
+static HBITMAP g_bmpLogoCard = NULL;
 
 // Control IDs
 enum {
+    IDC_BTN_SETTINGS = 90,
+
     IDC_CMB_DELIM = 101,
     IDC_BTN_SAMPLE_LIST,
     IDC_BTN_SAMPLE_COMMA,
@@ -59,7 +74,25 @@ enum {
     IDC_BTN_RESET_EDITS,
 
     IDC_BTN_OPEN_DIR,
-    IDC_BTN_CREATE
+    IDC_BTN_CREATE,
+
+    // Settings Dialog IDs
+    IDC_ACC_INTERFACE = 301,
+    IDC_ACC_UPDATE,
+    IDC_SET_SCALE,
+    IDC_SET_COL_SHELL,
+    IDC_SET_COL_CANVAS,
+    IDC_SET_COL_LEFT,
+    IDC_SET_COL_RIGHT,
+    IDC_SET_COL_WELL,
+    IDC_SET_COL_CYAN,
+    IDC_SET_COL_GREEN,
+    IDC_SET_RESET,
+    IDC_SET_AUTO_UPD,
+    IDC_UPD_CHECK,
+    IDC_UPD_STATUS,
+    IDC_UPD_OPEN_URL,
+    IDC_SET_OK
 };
 
 typedef struct {
@@ -78,9 +111,13 @@ static HFONT g_fontMono = NULL;
 
 static HBRUSH g_brShell = NULL;
 static HBRUSH g_brCanvas = NULL;
-static HBRUSH g_brPanel = NULL;
+static HBRUSH g_brLeftPanel = NULL;
+static HBRUSH g_brRightPanel = NULL;
 static HBRUSH g_brWell = NULL;
 static HBRUSH g_brBorder = NULL;
+
+// Top Bar Button
+static HWND g_btnSettings;
 
 // Left controls
 static HWND g_lblLeftHdr, g_cmbDelim, g_btnSampleList, g_btnSampleComma, g_btnClear, g_editInput;
@@ -115,7 +152,15 @@ static wchar_t g_lastCreatedPath[MAX_PATH * 2] = L"";
 static bool g_suppressEvents = false;
 static int g_selectedRow = -1;
 
-// Helpers for dynamic memory
+// Forward declarations
+static void layout_controls(int W, int H);
+static void rebuild_fonts_and_brushes(void);
+static void apply_fonts_to_all(void);
+
+static int sc(int px) {
+    return (px * g_uiScale + 50) / 100;
+}
+
 static wchar_t *wdup(const wchar_t *s) {
     if (!s) s = L"";
     size_t len = wcslen(s);
@@ -150,6 +195,55 @@ static wchar_t *next_token(wchar_t **cursor, const wchar_t *delims) {
         *cursor = NULL;
     }
     return start;
+}
+
+// INI Portable Config Persistence
+static void init_ini_path(void) {
+    GetModuleFileNameW(NULL, g_iniPath, MAX_PATH - 1);
+    wchar_t *dot = wcsrchr(g_iniPath, L'.');
+    if (dot) {
+        wcscpy(dot, L".ini");
+    } else {
+        wcscat(g_iniPath, L".ini");
+    }
+}
+
+static void save_ini_settings(void) {
+    if (!g_iniPath[0]) return;
+    wchar_t buf[64];
+    _snwprintf(buf, 63, L"%d", g_uiScale);
+    WritePrivateProfileStringW(L"Settings", L"Scale", buf, g_iniPath);
+    WritePrivateProfileStringW(L"Settings", L"AutoUpdate", g_autoUpdate ? L"1" : L"0", g_iniPath);
+
+    struct { const wchar_t *k; COLORREF c; } cols[] = {
+        { L"ColShell", g_colShell },
+        { L"ColCanvas", g_colCanvas },
+        { L"ColLeftPanel", g_colLeftPanel },
+        { L"ColRightPanel", g_colRightPanel },
+        { L"ColWell", g_colWell },
+        { L"ColCyan", g_colCyan },
+        { L"ColGreen", g_colGreen },
+    };
+    for (int i = 0; i < 7; i++) {
+        _snwprintf(buf, 63, L"%u", (unsigned int)cols[i].c);
+        WritePrivateProfileStringW(L"Settings", cols[i].k, buf, g_iniPath);
+    }
+}
+
+static void load_ini_settings(void) {
+    if (!g_iniPath[0]) return;
+    int s = GetPrivateProfileIntW(L"Settings", L"Scale", 100, g_iniPath);
+    if (s >= 80 && s <= 150) g_uiScale = s;
+
+    g_autoUpdate = GetPrivateProfileIntW(L"Settings", L"AutoUpdate", 1, g_iniPath) != 0;
+
+    g_colShell      = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColShell",      (int)g_colShell,      g_iniPath);
+    g_colCanvas     = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColCanvas",     (int)g_colCanvas,     g_iniPath);
+    g_colLeftPanel  = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColLeftPanel",  (int)g_colLeftPanel,  g_iniPath);
+    g_colRightPanel = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColRightPanel", (int)g_colRightPanel, g_iniPath);
+    g_colWell       = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColWell",       (int)g_colWell,       g_iniPath);
+    g_colCyan       = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColCyan",       (int)g_colCyan,       g_iniPath);
+    g_colGreen      = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColGreen",      (int)g_colGreen,      g_iniPath);
 }
 
 static void free_rows(void) {
@@ -279,7 +373,6 @@ static void sanitize_relative_path(const wchar_t *input, wchar_t *out, size_t ou
         }
         cleaned[p] = L'\0';
 
-        // Trim spaces and trailing dots
         wchar_t *t = trim_ws(cleaned);
         size_t tl = wcslen(t);
         while (tl > 0 && (t[tl - 1] == L'.' || iswspace(t[tl - 1]))) {
@@ -322,7 +415,6 @@ static void get_base_path(wchar_t *out, size_t outCap) {
     GetWindowTextW(g_editSubPath, subRaw, 511);
 
     wchar_t subClean[512] = L"";
-    // Strip accidental leading drive prefix if user pasted full path
     wchar_t *p = subRaw;
     if (iswalpha(p[0]) && p[1] == L':' && (p[2] == L'\\' || p[2] == L'/')) {
         p += 3;
@@ -330,7 +422,6 @@ static void get_base_path(wchar_t *out, size_t outCap) {
     while (*p == L'\\' || *p == L'/') p++;
 
     sanitize_relative_path(p, subClean, 512);
-    // If original subRaw was empty, sanitize_relative_path returns "Нова_папка" — check trimmed p
     wchar_t pCopy[512];
     wcsncpy(pCopy, p, 511);
     pCopy[511] = L'\0';
@@ -401,7 +492,6 @@ static void format_numbering_token(int index, wchar_t *out, size_t outCap) {
     }
 
     if (mode == 3) {
-        // Comma-separated word list with step
         wchar_t *words[128];
         int wCount = 0;
         wchar_t *ctx = wordTrim;
@@ -474,7 +564,6 @@ static void update_target_path_label(void) {
     _snwprintf(label, 599, L"Цільовий шлях: %ls%ls", base, base[wcslen(base) - 1] == L'\\' ? L"" : L"\\");
     SetWindowTextW(g_lblTargetPath, label);
 
-    // Update numbering example hint
     wchar_t ex1[128], ex2[128], hint[300];
     apply_numbering_to_name(L"Папка", 0, ex1, 128);
     apply_numbering_to_name(L"Папка", 1, ex2, 128);
@@ -568,7 +657,6 @@ static void rebuild_preview(void) {
         add_row(g_extraNames[i], g_extraNames[i], true, true);
     }
 
-    // Populate ListView
     SendMessageW(g_listPreview, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(g_listPreview);
 
@@ -756,14 +844,12 @@ static void on_create_folders(void) {
 static void apply_edited_row_name(int rowIdx, const wchar_t *newName) {
     if (rowIdx < 0 || rowIdx >= g_rowCount) return;
 
-    // Map rowIdx back to parsedIdx or extraIdx
     int extraStart = g_rowCount - g_extraCount;
     if (rowIdx >= extraStart) {
         int eIdx = rowIdx - extraStart;
         free(g_extraNames[eIdx]);
         g_extraNames[eIdx] = wdup(newName);
     } else {
-        // Walk parsed items to find original index
         wchar_t *rawAll = get_window_text_alloc(g_editInput);
         wchar_t *trimmed = trim_ws(rawAll);
         int delimIdx = (int)SendMessageW(g_cmbDelim, CB_GETCURSEL, 0, 0);
@@ -832,7 +918,6 @@ static void delete_selected_row(void) {
         }
         g_extraCount--;
     } else {
-        // Find original parsedIdx for g_selectedRow
         wchar_t *rawAll = get_window_text_alloc(g_editInput);
         wchar_t *trimmed = trim_ws(rawAll);
         int delimIdx = (int)SendMessageW(g_cmbDelim, CB_GETCURSEL, 0, 0);
@@ -877,108 +962,124 @@ static void delete_selected_row(void) {
 static void layout_controls(int W, int H) {
     if (W < 640 || H < 460) return;
 
-    int headerH = 52;
-    int margin = 12;
-    int gap = 12;
-    int leftW = (int)(W * 0.39);
-    if (leftW < 360) leftW = 360;
-    if (leftW > 480) leftW = 480;
+    int headerH = sc(52);
+    int margin = sc(12);
+    int gap = sc(12);
+
+    // Top bar single consolidated Settings button (v1.0.1)
+    int btnH = sc(30);
+    int btnY = (headerH - btnH) / 2;
+    int setW = sc(172);
+    MoveWindow(g_btnSettings, W - margin - setW, btnY, setW, btnH, TRUE);
+
+    int leftW = (int)(W * 0.40);
+    if (leftW < sc(350)) leftW = sc(350);
+    if (leftW > sc(520)) leftW = sc(520);
 
     int contentY = headerH + margin;
     int contentH = H - headerH - margin * 2;
     int rightX = margin + leftW + gap;
     int rightW = W - rightX - margin;
 
-    int pad = 14;
+    int pad = sc(14);
     int lx = margin + pad;
     int lw = leftW - pad * 2;
 
     // Left Panel Controls
-    MoveWindow(g_lblLeftHdr, lx, contentY + 12, lw, 20, TRUE);
-    MoveWindow(g_cmbDelim, lx, contentY + 38, 145, 220, TRUE);
-    MoveWindow(g_btnSampleList, lx + 152, contentY + 38, 72, 25, TRUE);
-    MoveWindow(g_btnSampleComma, lx + 230, contentY + 38, 78, 25, TRUE);
-    MoveWindow(g_btnClear, lx + lw - 74, contentY + 38, 74, 25, TRUE);
+    MoveWindow(g_lblLeftHdr, lx, contentY + sc(10), lw, sc(20), TRUE);
+    int row1Y = contentY + sc(36);
+    int clearW = sc(72);
+    int commaW = sc(78);
+    int listW = sc(64);
+    int delimW = lw - clearW - commaW - listW - sc(18);
+    if (delimW < 90) delimW = 90;
+    MoveWindow(g_cmbDelim, lx, row1Y, delimW, sc(220), TRUE);
+    MoveWindow(g_btnSampleList, lx + delimW + sc(6), row1Y, listW, sc(25), TRUE);
+    MoveWindow(g_btnSampleComma, lx + delimW + sc(6) + listW + sc(6), row1Y, commaW, sc(25), TRUE);
+    MoveWindow(g_btnClear, lx + lw - clearW, row1Y, clearW, sc(25), TRUE);
 
-    int numSectionH = 258;
-    int inputY = contentY + 72;
-    int inputH = contentH - 72 - numSectionH - 14;
-    if (inputH < 100) inputH = 100;
+    int numSectionH = sc(258);
+    int inputY = contentY + sc(70);
+    int inputH = contentH - sc(70) - numSectionH - sc(14);
+    if (inputH < sc(90)) inputH = sc(90);
     MoveWindow(g_editInput, lx, inputY, lw, inputH, TRUE);
 
-    int ny = inputY + inputH + 14;
-    MoveWindow(g_lblNumHdr, lx, ny, lw, 20, TRUE);
-    MoveWindow(g_lblNumPreview, lx, ny + 22, lw, 18, TRUE);
+    int ny = inputY + inputH + sc(12);
+    MoveWindow(g_lblNumHdr, lx, ny, lw, sc(20), TRUE);
+    MoveWindow(g_lblNumPreview, lx, ny + sc(22), lw, sc(18), TRUE);
 
-    MoveWindow(g_lblNumMode, lx, ny + 44, lw, 16, TRUE);
-    MoveWindow(g_cmbNumMode, lx, ny + 62, lw, 220, TRUE);
+    MoveWindow(g_lblNumMode, lx, ny + sc(44), lw, sc(16), TRUE);
+    MoveWindow(g_cmbNumMode, lx, ny + sc(62), lw, sc(220), TRUE);
 
-    int thirdW = (lw - 16) / 3;
-    MoveWindow(g_lblStart, lx, ny + 94, thirdW, 16, TRUE);
-    MoveWindow(g_editStart, lx, ny + 112, thirdW, 24, TRUE);
+    int thirdW = (lw - sc(16)) / 3;
+    MoveWindow(g_lblStart, lx, ny + sc(94), thirdW, sc(16), TRUE);
+    MoveWindow(g_editStart, lx, ny + sc(112), thirdW, sc(24), TRUE);
 
-    MoveWindow(g_lblStep, lx + thirdW + 8, ny + 94, thirdW, 16, TRUE);
-    MoveWindow(g_editStep, lx + thirdW + 8, ny + 112, thirdW, 24, TRUE);
+    MoveWindow(g_lblStep, lx + thirdW + sc(8), ny + sc(94), thirdW, sc(16), TRUE);
+    MoveWindow(g_editStep, lx + thirdW + sc(8), ny + sc(112), thirdW, sc(24), TRUE);
 
-    MoveWindow(g_lblDigits, lx + (thirdW + 8) * 2, ny + 94, thirdW, 16, TRUE);
-    MoveWindow(g_cmbDigits, lx + (thirdW + 8) * 2, ny + 112, thirdW, 200, TRUE);
+    MoveWindow(g_lblDigits, lx + (thirdW + sc(8)) * 2, ny + sc(94), thirdW, sc(16), TRUE);
+    MoveWindow(g_cmbDigits, lx + (thirdW + sc(8)) * 2, ny + sc(112), thirdW, sc(200), TRUE);
 
-    MoveWindow(g_lblWord, lx, ny + 144, lw, 16, TRUE);
-    MoveWindow(g_editWord, lx, ny + 162, lw, 24, TRUE);
+    MoveWindow(g_lblWord, lx, ny + sc(144), lw, sc(16), TRUE);
+    MoveWindow(g_editWord, lx, ny + sc(162), lw, sc(24), TRUE);
 
-    int halfW = (lw - 10) / 2;
-    MoveWindow(g_lblPos, lx, ny + 194, halfW, 16, TRUE);
-    MoveWindow(g_cmbPos, lx, ny + 212, halfW, 200, TRUE);
+    int halfW = (lw - sc(10)) / 2;
+    MoveWindow(g_lblPos, lx, ny + sc(194), halfW, sc(16), TRUE);
+    MoveWindow(g_cmbPos, lx, ny + sc(212), halfW, sc(200), TRUE);
 
-    MoveWindow(g_lblSep, lx + halfW + 10, ny + 194, halfW, 16, TRUE);
-    MoveWindow(g_cmbSep, lx + halfW + 10, ny + 212, halfW, 200, TRUE);
+    MoveWindow(g_lblSep, lx + halfW + sc(10), ny + sc(194), halfW, sc(16), TRUE);
+    MoveWindow(g_cmbSep, lx + halfW + sc(10), ny + sc(212), halfW, sc(200), TRUE);
 
     // Right Panel Controls
     int rx = rightX + pad;
     int rw = rightW - pad * 2;
 
-    MoveWindow(g_lblRightHdr, rx, contentY + 12, rw, 20, TRUE);
-    MoveWindow(g_lblDrive, rx, contentY + 38, 150, 16, TRUE);
-    MoveWindow(g_cmbDrive, rx, contentY + 56, 150, 220, TRUE);
+    MoveWindow(g_lblRightHdr, rx, contentY + sc(10), rw, sc(20), TRUE);
+    int drvW = sc(148);
+    MoveWindow(g_lblDrive, rx, contentY + sc(36), drvW, sc(16), TRUE);
+    MoveWindow(g_cmbDrive, rx, contentY + sc(54), drvW, sc(220), TRUE);
 
-    int browseW = 92;
-    int subX = rx + 160;
-    int subW = rw - 160 - browseW - 8;
+    int browseW = sc(92);
+    int subX = rx + drvW + sc(10);
+    int subW = rw - drvW - sc(10) - browseW - sc(8);
     if (subW < 100) subW = 100;
-    MoveWindow(g_lblSubPath, subX, contentY + 38, subW, 16, TRUE);
-    MoveWindow(g_editSubPath, subX, contentY + 56, subW, 24, TRUE);
-    MoveWindow(g_btnBrowse, rx + rw - browseW, contentY + 55, browseW, 26, TRUE);
+    MoveWindow(g_lblSubPath, subX, contentY + sc(36), subW, sc(16), TRUE);
+    MoveWindow(g_editSubPath, subX, contentY + sc(54), subW, sc(24), TRUE);
+    MoveWindow(g_btnBrowse, rx + rw - browseW, contentY + sc(53), browseW, sc(26), TRUE);
 
-    MoveWindow(g_lblTargetPath, rx, contentY + 88, rw, 18, TRUE);
-    MoveWindow(g_lblPreviewHdr, rx, contentY + 112, rw - 290, 20, TRUE);
-    MoveWindow(g_btnAddRow, rx + rw - 284, contentY + 108, 90, 25, TRUE);
-    MoveWindow(g_btnDelRow, rx + rw - 188, contentY + 108, 86, 25, TRUE);
-    MoveWindow(g_btnResetEdits, rx + rw - 96, contentY + 108, 96, 25, TRUE);
+    MoveWindow(g_lblTargetPath, rx, contentY + sc(86), rw, sc(18), TRUE);
+    int actW = sc(284);
+    MoveWindow(g_lblPreviewHdr, rx, contentY + sc(110), rw - actW - sc(8), sc(20), TRUE);
+    MoveWindow(g_btnAddRow, rx + rw - sc(278), contentY + sc(106), sc(88), sc(25), TRUE);
+    MoveWindow(g_btnDelRow, rx + rw - sc(184), contentY + sc(106), sc(86), sc(25), TRUE);
+    MoveWindow(g_btnResetEdits, rx + rw - sc(92), contentY + sc(106), sc(92), sc(25), TRUE);
 
-    int bottomBarH = 56;
-    int editBarH = 34;
-    int listY = contentY + 140;
-    int listH = contentH - 140 - editBarH - bottomBarH - 14;
-    if (listH < 120) listH = 120;
+    int bottomBarH = sc(56);
+    int editBarH = sc(34);
+    int listY = contentY + sc(138);
+    int listH = contentH - sc(138) - editBarH - bottomBarH - sc(14);
+    if (listH < sc(110)) listH = sc(110);
 
     MoveWindow(g_listPreview, rx, listY, rw, listH, TRUE);
 
-    // Resize ListView columns cleanly
-    ListView_SetColumnWidth(g_listPreview, 0, 42);
-    int nameColW = rw > 520 ? 220 : 160;
+    int col0 = sc(42);
+    int nameColW = rw > sc(520) ? sc(220) : sc(160);
+    ListView_SetColumnWidth(g_listPreview, 0, col0);
     ListView_SetColumnWidth(g_listPreview, 1, nameColW);
-    ListView_SetColumnWidth(g_listPreview, 2, rw - 42 - nameColW - 22);
+    ListView_SetColumnWidth(g_listPreview, 2, rw - col0 - nameColW - sc(22));
 
-    int editBarY = listY + listH + 8;
-    MoveWindow(g_lblEditSel, rx, editBarY + 4, 155, 20, TRUE);
-    MoveWindow(g_editRowName, rx + 158, editBarY, rw - 158, 24, TRUE);
+    int editBarY = listY + listH + sc(8);
+    int lblEditW = sc(155);
+    MoveWindow(g_lblEditSel, rx, editBarY + sc(4), lblEditW, sc(20), TRUE);
+    MoveWindow(g_editRowName, rx + lblEditW + sc(4), editBarY, rw - lblEditW - sc(4), sc(24), TRUE);
 
-    int botY = contentY + contentH - bottomBarH + 8;
-    int createW = 154;
-    int openW = 126;
-    MoveWindow(g_lblStatus, rx, botY + 10, rw - createW - openW - 20, 22, TRUE);
-    MoveWindow(g_btnOpenDir, rx + rw - createW - openW - 10, botY + 2, openW, 36, TRUE);
-    MoveWindow(g_btnCreate, rx + rw - createW, botY + 2, createW, 36, TRUE);
+    int botY = contentY + contentH - bottomBarH + sc(8);
+    int createW = sc(154);
+    int openW = sc(126);
+    MoveWindow(g_lblStatus, rx, botY + sc(10), rw - createW - openW - sc(20), sc(22), TRUE);
+    MoveWindow(g_btnOpenDir, rx + rw - createW - openW - sc(10), botY + sc(2), openW, sc(36), TRUE);
+    MoveWindow(g_btnCreate, rx + rw - createW, botY + sc(2), createW, sc(36), TRUE);
 }
 
 static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
@@ -986,13 +1087,19 @@ static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
     bool isDisabled = (dis->itemState & ODS_DISABLED) != 0;
     bool isPressed = (dis->itemState & ODS_SELECTED) != 0;
 
-    COLORREF bg = isCreate ? COL_GREEN : COL_SURFACE;
-    if (isPressed) bg = isCreate ? RGB(78, 142, 36) : COL_BORDER;
+    COLORREF bg = isCreate ? g_colGreen : g_colSurface;
+    if (dis->CtlID == IDC_BTN_SETTINGS) {
+        bg = RGB(30, 40, 54);
+    }
+    if (isPressed) bg = isCreate ? RGB(78, 142, 36) : g_colBorder;
     if (isDisabled) bg = RGB(28, 38, 50);
 
-    COLORREF fg = isCreate ? RGB(255, 255, 255) : COL_CYAN;
+    COLORREF fg = isCreate ? RGB(255, 255, 255) : g_colCyan;
     if (dis->CtlID == IDC_BTN_CLEAR || dis->CtlID == IDC_BTN_RESET_EDITS || dis->CtlID == IDC_BTN_DEL_ROW) {
-        fg = COL_MUTED;
+        fg = g_colMuted;
+    }
+    if (dis->CtlID == IDC_BTN_SETTINGS) {
+        fg = g_colText;
     }
     if (isDisabled) fg = RGB(95, 105, 118);
 
@@ -1000,7 +1107,7 @@ static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
     FillRect(dis->hDC, &dis->rcItem, hbr);
     DeleteObject(hbr);
 
-    HPEN pen = CreatePen(PS_SOLID, 1, isCreate ? RGB(108, 190, 53) : COL_BORDER);
+    HPEN pen = CreatePen(PS_SOLID, 1, isCreate ? g_colGreen : g_colBorder);
     HPEN oldPen = (HPEN)SelectObject(dis->hDC, pen);
     HBRUSH oldBr = (HBRUSH)SelectObject(dis->hDC, GetStockObject(NULL_BRUSH));
     Rectangle(dis->hDC, dis->rcItem.left, dis->rcItem.top, dis->rcItem.right, dis->rcItem.bottom);
@@ -1025,13 +1132,744 @@ static void enable_dark_titlebar(HWND hwnd) {
         PFN_DwmSetWindowAttribute fn = (PFN_DwmSetWindowAttribute)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
         if (fn) {
             BOOL useDark = TRUE;
-            // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win 10 2004+ / Win 11), fallback 19
             if (FAILED(fn(hwnd, 20, &useDark, sizeof(useDark)))) {
                 fn(hwnd, 19, &useDark, sizeof(useDark));
             }
         }
         FreeLibrary(dwm);
     }
+}
+
+static void rebuild_fonts_and_brushes(void) {
+    if (g_brShell) DeleteObject(g_brShell);
+    if (g_brCanvas) DeleteObject(g_brCanvas);
+    if (g_brLeftPanel) DeleteObject(g_brLeftPanel);
+    if (g_brRightPanel) DeleteObject(g_brRightPanel);
+    if (g_brWell) DeleteObject(g_brWell);
+    if (g_brBorder) DeleteObject(g_brBorder);
+
+    g_brShell = CreateSolidBrush(g_colShell);
+    g_brCanvas = CreateSolidBrush(g_colCanvas);
+    g_brLeftPanel = CreateSolidBrush(g_colLeftPanel);
+    g_brRightPanel = CreateSolidBrush(g_colRightPanel);
+    g_brWell = CreateSolidBrush(g_colWell);
+    g_brBorder = CreateSolidBrush(g_colBorder);
+
+    if (g_fontUi) DeleteObject(g_fontUi);
+    if (g_fontBold) DeleteObject(g_fontBold);
+    if (g_fontTitle) DeleteObject(g_fontTitle);
+    if (g_fontMono) DeleteObject(g_fontMono);
+
+    g_fontUi = CreateFontW(-sc(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    g_fontBold = CreateFontW(-sc(14), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    g_fontTitle = CreateFontW(-sc(18), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    g_fontMono = CreateFontW(-sc(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
+}
+
+static void apply_fonts_to_all(void) {
+    HWND uiCtls[] = {
+        g_btnSettings,
+        g_cmbDelim, g_btnSampleList, g_btnSampleComma, g_btnClear,
+        g_lblNumMode, g_cmbNumMode, g_lblStart, g_lblStep, g_lblDigits,
+        g_lblWord, g_editWord, g_lblPos, g_cmbPos, g_lblSep,
+        g_lblDrive, g_lblSubPath, g_btnBrowse, g_btnAddRow, g_btnDelRow,
+        g_btnResetEdits, g_lblEditSel, g_lblStatus, g_btnOpenDir
+    };
+    for (int i = 0; i < (int)(sizeof(uiCtls) / sizeof(uiCtls[0])); i++) {
+        if (uiCtls[i]) SendMessageW(uiCtls[i], WM_SETFONT, (WPARAM)g_fontUi, TRUE);
+    }
+
+    HWND boldCtls[] = { g_lblLeftHdr, g_lblNumHdr, g_lblRightHdr, g_lblPreviewHdr, g_btnCreate };
+    for (int i = 0; i < (int)(sizeof(boldCtls) / sizeof(boldCtls[0])); i++) {
+        if (boldCtls[i]) SendMessageW(boldCtls[i], WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+    }
+
+    HWND monoCtls[] = {
+        g_editInput, g_lblNumPreview, g_editStart, g_editStep, g_cmbDigits,
+        g_cmbSep, g_cmbDrive, g_editSubPath, g_lblTargetPath, g_listPreview, g_editRowName
+    };
+    for (int i = 0; i < (int)(sizeof(monoCtls) / sizeof(monoCtls[0])); i++) {
+        if (monoCtls[i]) SendMessageW(monoCtls[i], WM_SETFONT, (WPARAM)g_fontMono, TRUE);
+    }
+
+    if (g_listPreview) {
+        ListView_SetBkColor(g_listPreview, g_colWell);
+        ListView_SetTextBkColor(g_listPreview, g_colWell);
+        ListView_SetTextColor(g_listPreview, g_colText);
+    }
+}
+
+static void apply_theme_and_relayout(void) {
+    rebuild_fonts_and_brushes();
+    apply_fonts_to_all();
+    RECT rc;
+    GetClientRect(g_hwndMain, &rc);
+    layout_controls(rc.right - rc.left, rc.bottom - rc.top);
+    InvalidateRect(g_hwndMain, NULL, TRUE);
+}
+
+// Color Picker helper for Settings Modal
+static COLORREF g_customColors[16] = {
+    RGB(23,26,33), RGB(27,40,56), RGB(22,32,45), RGB(14,20,27),
+    RGB(42,71,94), RGB(102,192,244), RGB(26,159,255), RGB(91,163,43)
+};
+
+static bool pick_color_dialog(HWND owner, COLORREF *col) {
+    CHOOSECOLORW cc = {0};
+    cc.lStructSize = sizeof(cc);
+    cc.hwndOwner = owner;
+    cc.rgbResult = *col;
+    cc.lpCustColors = g_customColors;
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+    if (ChooseColorW(&cc)) {
+        *col = cc.rgbResult;
+        return true;
+    }
+    return false;
+}
+
+// =========================================================================
+// GITHUB UPDATE ENGINE (LOCKED TO OFFICIAL REPO - NO USER REPO SELECTION)
+// =========================================================================
+static wchar_t g_remoteReleaseUrl[512] = L"";
+static wchar_t g_startupUpdateBanner[256] = L"";
+
+static bool check_github_release(wchar_t *outStatus, size_t outCap, wchar_t *outUrl, size_t urlCap, bool *outHasNewer) {
+    outUrl[0] = L'\0';
+    if (outHasNewer) *outHasNewer = false;
+
+    HINTERNET hSession = WinHttpOpen(L"FolderCreatorPortable/1.0.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) {
+        _snwprintf(outStatus, outCap - 1, L"Не вдалося ініціалізувати WinHTTP.");
+        return false;
+    }
+
+    HINTERNET hConnect = WinHttpConnect(hSession, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        _snwprintf(outStatus, outCap - 1, L"Помилка зʼєднання з GitHub.");
+        return false;
+    }
+
+    wchar_t path[384];
+    _snwprintf(path, 383, L"/repos/%ls/releases/latest", OFFICIAL_GH_REPO);
+
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!hRequest) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        _snwprintf(outStatus, outCap - 1, L"Помилка створення HTTPS-запиту.");
+        return false;
+    }
+
+    WinHttpAddRequestHeaders(hRequest, L"Accept: application/vnd.github+json\r\n", -1L, WINHTTP_ADDREQ_FLAG_ADD);
+
+    BOOL ok = WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+              WinHttpReceiveResponse(hRequest, NULL);
+
+    if (!ok) {
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        _snwprintf(outStatus, outCap - 1, L"Немає підключення до GitHub.");
+        return false;
+    }
+
+    DWORD statusCode = 0, sz = sizeof(statusCode);
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &sz, WINHTTP_NO_HEADER_INDEX);
+
+    char jsonBuf[16384];
+    DWORD totalRead = 0, avail = 0;
+    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0 && totalRead + 1 < sizeof(jsonBuf)) {
+        DWORD toRead = avail;
+        if (totalRead + toRead >= sizeof(jsonBuf)) toRead = (DWORD)(sizeof(jsonBuf) - totalRead - 1);
+        DWORD readBytes = 0;
+        if (!WinHttpReadData(hRequest, jsonBuf + totalRead, toRead, &readBytes) || readBytes == 0) break;
+        totalRead += readBytes;
+    }
+    jsonBuf[totalRead] = '\0';
+
+    WinHttpCloseHandle(hRequest);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+
+    if (statusCode == 404) {
+        _snwprintf(outStatus, outCap - 1, L"Нових релізів ще не опубліковано (поточна v" APP_VERSION L").");
+        return false;
+    }
+    if (statusCode != 200) {
+        _snwprintf(outStatus, outCap - 1, L"Сервер оновлень повернув код %lu.", statusCode);
+        return false;
+    }
+
+    char tagUtf8[128] = "";
+    char urlUtf8[512] = "";
+    const char *pTag = strstr(jsonBuf, "\"tag_name\"");
+    if (pTag) {
+        const char *q1 = strchr(pTag + 10, '"');
+        if (q1) {
+            const char *q2 = strchr(q1 + 1, '"');
+            if (q2 && (size_t)(q2 - q1 - 1) < sizeof(tagUtf8)) {
+                memcpy(tagUtf8, q1 + 1, q2 - q1 - 1);
+                tagUtf8[q2 - q1 - 1] = '\0';
+            }
+        }
+    }
+
+    const char *pUrl = strstr(jsonBuf, "\"html_url\"");
+    if (pUrl) {
+        const char *q1 = strchr(pUrl + 10, '"');
+        if (q1) {
+            const char *q2 = strchr(q1 + 1, '"');
+            if (q2 && (size_t)(q2 - q1 - 1) < sizeof(urlUtf8)) {
+                memcpy(urlUtf8, q1 + 1, q2 - q1 - 1);
+                urlUtf8[q2 - q1 - 1] = '\0';
+            }
+        }
+    }
+
+    wchar_t tagW[128] = L"";
+    MultiByteToWideChar(CP_UTF8, 0, tagUtf8, -1, tagW, 127);
+    MultiByteToWideChar(CP_UTF8, 0, urlUtf8, -1, outUrl, (int)urlCap - 1);
+
+    const wchar_t *cleanTag = (tagW[0] == L'v' || tagW[0] == L'V') ? tagW + 1 : tagW;
+    if (_wcsicmp(cleanTag, APP_VERSION) == 0) {
+        _snwprintf(outStatus, outCap - 1, L"У вас встановлена актуальна версія: v%ls", APP_VERSION);
+    } else {
+        if (outHasNewer) *outHasNewer = true;
+        _snwprintf(outStatus, outCap - 1, L"Знайдено нову версію: %ls (поточна: v%ls)", tagW, APP_VERSION);
+    }
+    return true;
+}
+
+static DWORD WINAPI startup_update_thread(LPVOID param) {
+    HWND mainHwnd = (HWND)param;
+    wchar_t status[256] = L"";
+    wchar_t url[512] = L"";
+    bool hasNewer = false;
+    if (check_github_release(status, 256, url, 512, &hasNewer) && hasNewer) {
+        wcsncpy(g_remoteReleaseUrl, url, 511);
+        g_remoteReleaseUrl[511] = L'\0';
+        wcsncpy(g_startupUpdateBanner, status, 255);
+        g_startupUpdateBanner[255] = L'\0';
+        if (IsWindow(mainHwnd)) {
+            PostMessageW(mainHwnd, WM_APP_UPD_DONE, 1, 0);
+        }
+    }
+    return 0;
+}
+
+// =========================================================================
+// UNIFIED SETTINGS MODAL WITH SMOOTH ACCORDION ("Інтерфейс", "Оновлення") & "Про програму"
+// =========================================================================
+#define SETTINGS_W 486
+#define IFACE_MAX_H 356
+#define UPD_MAX_H 156
+
+static bool s_ifaceOpen = true;
+static bool s_updOpen = false;
+static int s_ifaceH = IFACE_MAX_H;
+static int s_updH = 0;
+static RECT s_aboutCardRc = {0, 0, 0, 0};
+
+typedef struct {
+    HWND btnAccIface, btnAccUpd;
+    HWND lblScale, cmbScale, lblColHdr;
+    HWND lblCols[7], btnCols[7], btnReset;
+    HWND chkAutoUpd, lblVerInfo, btnUpdCheck, lblUpdStatus, btnUpdOpenUrl;
+    HWND btnOk;
+} SettingsCtls;
+
+static SettingsCtls s_sc = {0};
+
+static void show_in_clip(HWND h, int x, int y, int w, int hCtrl, int clipBottom) {
+    if (!h) return;
+    if (y + hCtrl <= clipBottom && hCtrl > 0) {
+        MoveWindow(h, x, y, w, hCtrl, FALSE);
+        if (!IsWindowVisible(h)) ShowWindow(h, SW_SHOW);
+    } else {
+        if (IsWindowVisible(h)) ShowWindow(h, SW_HIDE);
+    }
+}
+
+static void layout_settings_dialog(HWND hwnd) {
+    int pad = 16;
+    int cw = SETTINGS_W - 16 - pad * 2; // usable inner width inside frame
+    int y = 14;
+
+    // 1. Interface Accordion Header
+    MoveWindow(s_sc.btnAccIface, pad, y, cw, 34, FALSE);
+    y += 34;
+
+    int ifaceStart = y;
+    int ifaceBottom = ifaceStart + s_ifaceH;
+    if (s_ifaceH > 0) {
+        show_in_clip(s_sc.lblScale, pad + 10, ifaceStart + 12, 200, 20, ifaceBottom);
+        show_in_clip(s_sc.cmbScale, pad + cw - 170, ifaceStart + 9, 160, 150, ifaceBottom);
+        if (ifaceStart + 33 > ifaceBottom) ShowWindow(s_sc.cmbScale, SW_HIDE);
+
+        show_in_clip(s_sc.lblColHdr, pad + 10, ifaceStart + 44, cw - 20, 18, ifaceBottom);
+        for (int i = 0; i < 7; i++) {
+            int ry = ifaceStart + 68 + i * 34;
+            show_in_clip(s_sc.lblCols[i], pad + 12, ry + 5, 230, 18, ifaceBottom);
+            show_in_clip(s_sc.btnCols[i], pad + cw - 150, ry, 140, 26, ifaceBottom);
+        }
+        show_in_clip(s_sc.btnReset, pad + 10, ifaceStart + 312, 190, 30, ifaceBottom);
+    } else {
+        ShowWindow(s_sc.lblScale, SW_HIDE);
+        ShowWindow(s_sc.cmbScale, SW_HIDE);
+        ShowWindow(s_sc.lblColHdr, SW_HIDE);
+        for (int i = 0; i < 7; i++) {
+            ShowWindow(s_sc.lblCols[i], SW_HIDE);
+            ShowWindow(s_sc.btnCols[i], SW_HIDE);
+        }
+        ShowWindow(s_sc.btnReset, SW_HIDE);
+    }
+    y = ifaceBottom + 10;
+
+    // 2. Updates Accordion Header
+    MoveWindow(s_sc.btnAccUpd, pad, y, cw, 34, FALSE);
+    y += 34;
+
+    int updStart = y;
+    int updBottom = updStart + s_updH;
+    if (s_updH > 0) {
+        show_in_clip(s_sc.chkAutoUpd, pad + 10, updStart + 10, cw - 20, 24, updBottom);
+        show_in_clip(s_sc.lblVerInfo, pad + 10, updStart + 40, cw - 20, 18, updBottom);
+        show_in_clip(s_sc.btnUpdCheck, pad + 10, updStart + 66, 195, 28, updBottom);
+        show_in_clip(s_sc.btnUpdOpenUrl, pad + 215, updStart + 66, cw - 225, 28, updBottom);
+        show_in_clip(s_sc.lblUpdStatus, pad + 10, updStart + 102, cw - 20, 38, updBottom);
+    } else {
+        ShowWindow(s_sc.chkAutoUpd, SW_HIDE);
+        ShowWindow(s_sc.lblVerInfo, SW_HIDE);
+        ShowWindow(s_sc.btnUpdCheck, SW_HIDE);
+        ShowWindow(s_sc.btnUpdOpenUrl, SW_HIDE);
+        ShowWindow(s_sc.lblUpdStatus, SW_HIDE);
+    }
+    y = updBottom + 12;
+
+    // 3. About Card Bounds (painted in WM_PAINT with FolderCreator logo)
+    s_aboutCardRc.left = pad;
+    s_aboutCardRc.top = y;
+    s_aboutCardRc.right = pad + cw;
+    s_aboutCardRc.bottom = y + 134;
+    y += 146;
+
+    // 4. Footer Ready Button
+    MoveWindow(s_sc.btnOk, pad + cw - 150, y, 150, 32, FALSE);
+    int totalClientH = y + 46;
+
+    RECT wr = {0, 0, SETTINGS_W, totalClientH};
+    AdjustWindowRectEx(&wr, GetWindowLongW(hwnd, GWL_STYLE), FALSE, GetWindowLongW(hwnd, GWL_EXSTYLE));
+    SetWindowPos(hwnd, NULL, 0, 0, SETTINGS_W, wr.bottom - wr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    InvalidateRect(hwnd, NULL, TRUE);
+}
+
+static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CREATE: {
+            enable_dark_titlebar(hwnd);
+            HINSTANCE hInst = GetModuleHandle(NULL);
+
+            s_ifaceOpen = true;
+            s_updOpen = false;
+            s_ifaceH = IFACE_MAX_H;
+            s_updH = 0;
+
+            s_sc.btnAccIface = CreateWindowExW(0, L"BUTTON", L"Інтерфейс",
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
+                0, 0, 100, 34, hwnd, (HMENU)IDC_ACC_INTERFACE, hInst, NULL);
+
+            s_sc.lblScale = CreateWindowExW(0, L"STATIC", L"Масштаб інтерфейсу:", WS_CHILD,
+                0, 0, 200, 20, hwnd, NULL, hInst, NULL);
+            SendMessageW(s_sc.lblScale, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+
+            s_sc.cmbScale = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP,
+                0, 0, 160, 150, hwnd, (HMENU)IDC_SET_SCALE, hInst, NULL);
+            SendMessageW(s_sc.cmbScale, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
+            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)L"85% (Компактний)");
+            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)L"100% (Стандартний)");
+            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)L"115% (Збільшений)");
+            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)L"130% (Великий)");
+
+            int sel = 1;
+            if (g_uiScale <= 90) sel = 0;
+            else if (g_uiScale >= 125) sel = 3;
+            else if (g_uiScale >= 110) sel = 2;
+            SendMessageW(s_sc.cmbScale, CB_SETCURSEL, sel, 0);
+
+            s_sc.lblColHdr = CreateWindowExW(0, L"STATIC", L"Кольори окремих панелей:", WS_CHILD,
+                0, 0, 360, 18, hwnd, NULL, hInst, NULL);
+            SendMessageW(s_sc.lblColHdr, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+
+            struct { int id; const wchar_t *name; } items[] = {
+                { IDC_SET_COL_SHELL,  L"Шапка інтерфейсу" },
+                { IDC_SET_COL_CANVAS, L"Основний фон вікна" },
+                { IDC_SET_COL_LEFT,   L"Ліва панель (список і кроки)" },
+                { IDC_SET_COL_RIGHT,  L"Права панель (диск і перегляд)" },
+                { IDC_SET_COL_WELL,   L"Поля вводу та список папок" },
+                { IDC_SET_COL_CYAN,   L"Акцентний колір" },
+                { IDC_SET_COL_GREEN,  L"Кнопка «Створити»" },
+            };
+            for (int i = 0; i < 7; i++) {
+                s_sc.lblCols[i] = CreateWindowExW(0, L"STATIC", items[i].name, WS_CHILD,
+                    0, 0, 230, 18, hwnd, NULL, hInst, NULL);
+                SendMessageW(s_sc.lblCols[i], WM_SETFONT, (WPARAM)g_fontUi, TRUE);
+
+                s_sc.btnCols[i] = CreateWindowExW(0, L"BUTTON", L"Обрати колір", WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
+                    0, 0, 140, 26, hwnd, (HMENU)(INT_PTR)items[i].id, hInst, NULL);
+            }
+
+            s_sc.btnReset = CreateWindowExW(0, L"BUTTON", L"Скинути вигляд", WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
+                0, 0, 190, 30, hwnd, (HMENU)IDC_SET_RESET, hInst, NULL);
+
+            // Accordion 2: Оновлення (NO repo selection field)
+            s_sc.btnAccUpd = CreateWindowExW(0, L"BUTTON", L"Оновлення",
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
+                0, 0, 100, 34, hwnd, (HMENU)IDC_ACC_UPDATE, hInst, NULL);
+
+            s_sc.chkAutoUpd = CreateWindowExW(0, L"BUTTON", L"Автоматичне оновлення (перевіряти при запуску)",
+                WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
+                0, 0, 380, 24, hwnd, (HMENU)IDC_SET_AUTO_UPD, hInst, NULL);
+
+            s_sc.lblVerInfo = CreateWindowExW(0, L"STATIC",
+                L"Поточна версія: v" APP_VERSION L"  ·  Апдейт: " APP_LAST_UPDATED,
+                WS_CHILD, 0, 0, 380, 18, hwnd, NULL, hInst, NULL);
+            SendMessageW(s_sc.lblVerInfo, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
+
+            s_sc.btnUpdCheck = CreateWindowExW(0, L"BUTTON", L"Перевірити оновлення зараз",
+                WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
+                0, 0, 195, 28, hwnd, (HMENU)IDC_UPD_CHECK, hInst, NULL);
+
+            s_sc.btnUpdOpenUrl = CreateWindowExW(0, L"BUTTON", L"Відкрити реліз на GitHub",
+                WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
+                0, 0, 180, 28, hwnd, (HMENU)IDC_UPD_OPEN_URL, hInst, NULL);
+            EnableWindow(s_sc.btnUpdOpenUrl, wcslen(g_remoteReleaseUrl) > 0);
+
+            const wchar_t *initStatus = wcslen(g_startupUpdateBanner) > 0
+                ? g_startupUpdateBanner
+                : L"Натисніть кнопку вище, щоб перевірити наявність нової версії.";
+            s_sc.lblUpdStatus = CreateWindowExW(0, L"STATIC", initStatus,
+                WS_CHILD, 0, 0, 380, 38, hwnd, (HMENU)IDC_UPD_STATUS, hInst, NULL);
+            SendMessageW(s_sc.lblUpdStatus, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
+
+            s_sc.btnOk = CreateWindowExW(0, L"BUTTON", L"Готово",
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
+                0, 0, 150, 32, hwnd, (HMENU)IDC_SET_OK, hInst, NULL);
+
+            layout_settings_dialog(hwnd);
+            return 0;
+        }
+        case WM_TIMER: {
+            if (wParam == 1) {
+                int targetIface = s_ifaceOpen ? IFACE_MAX_H : 0;
+                int targetUpd   = s_updOpen ? UPD_MAX_H : 0;
+                bool moving = false;
+
+                if (s_ifaceH != targetIface) {
+                    int diff = targetIface - s_ifaceH;
+                    int step = diff > 0 ? (diff + 2) / 3 : (diff - 2) / 3;
+                    if (abs(diff) <= 3) s_ifaceH = targetIface;
+                    else s_ifaceH += step;
+                    moving = true;
+                }
+                if (s_updH != targetUpd) {
+                    int diff = targetUpd - s_updH;
+                    int step = diff > 0 ? (diff + 2) / 3 : (diff - 2) / 3;
+                    if (abs(diff) <= 3) s_updH = targetUpd;
+                    else s_updH += step;
+                    moving = true;
+                }
+                layout_settings_dialog(hwnd);
+                if (!moving) KillTimer(hwnd, 1);
+            }
+            return 0;
+        }
+        case WM_ERASEBKGND: {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            FillRect((HDC)wParam, &rc, g_brLeftPanel);
+            return 1;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+
+            // Accordion Well Backgrounds
+            RECT rIfaceBox = { s_aboutCardRc.left, 14 + 34, s_aboutCardRc.right, 14 + 34 + s_ifaceH };
+            if (s_ifaceH > 0) {
+                FillRect(hdc, &rIfaceBox, g_brWell);
+                FrameRect(hdc, &rIfaceBox, g_brBorder);
+            }
+            int updTop = 14 + 34 + s_ifaceH + 10 + 34;
+            RECT rUpdBox = { s_aboutCardRc.left, updTop, s_aboutCardRc.right, updTop + s_updH };
+            if (s_updH > 0) {
+                FillRect(hdc, &rUpdBox, g_brWell);
+                FrameRect(hdc, &rUpdBox, g_brBorder);
+            }
+
+            // "Про програму" Card
+            FillRect(hdc, &s_aboutCardRc, g_brWell);
+            FrameRect(hdc, &s_aboutCardRc, g_brBorder);
+
+            // Draw FolderCreator_logo_transparent card bitmap
+            RECT logoBox = { s_aboutCardRc.left + 10, s_aboutCardRc.top + 10, s_aboutCardRc.left + 150, s_aboutCardRc.top + 124 };
+            if (g_bmpLogoCard) {
+                HDC memDc = CreateCompatibleDC(hdc);
+                HBITMAP oldBmp = (HBITMAP)SelectObject(memDc, g_bmpLogoCard);
+                BitBlt(hdc, logoBox.left, logoBox.top, 140, 114, memDc, 0, 0, SRCCOPY);
+                SelectObject(memDc, oldBmp);
+                DeleteDC(memDc);
+                FrameRect(hdc, &logoBox, g_brBorder);
+            }
+
+            SetBkMode(hdc, TRANSPARENT);
+            int tx = logoBox.right + 12;
+            int tr = s_aboutCardRc.right - 10;
+
+            HFONT oldF = (HFONT)SelectObject(hdc, g_fontBold);
+            SetTextColor(hdc, g_colCyan);
+            RECT rHdr = { tx, s_aboutCardRc.top + 10, tr, s_aboutCardRc.top + 30 };
+            DrawTextW(hdc, L"Про програму · v" APP_VERSION, -1, &rHdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            SelectObject(hdc, g_fontUi);
+            SetTextColor(hdc, g_colMuted);
+            RECT rDesc = { tx, s_aboutCardRc.top + 32, tr, s_aboutCardRc.top + 84 };
+            DrawTextW(hdc,
+                L"Портативна утиліта у стилі Steam для масового створення папок зі списку чи через кому.",
+                -1, &rDesc, DT_LEFT | DT_WORDBREAK);
+
+            SetTextColor(hdc, g_colText);
+            RECT rMeta = { tx, s_aboutCardRc.top + 86, tr, s_aboutCardRc.top + 106 };
+            DrawTextW(hdc, L"Апдейт: " APP_LAST_UPDATED, -1, &rMeta, DT_LEFT | DT_SINGLELINE);
+
+            SelectObject(hdc, g_fontBold);
+            SetTextColor(hdc, g_colText);
+            RECT rDev = { tx, s_aboutCardRc.top + 106, tr, s_aboutCardRc.top + 126 };
+            DrawTextW(hdc, APP_DEVELOPER, -1, &rDev, DT_LEFT | DT_SINGLELINE);
+
+            SelectObject(hdc, oldF);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_CTLCOLORSTATIC: {
+            SetBkMode((HDC)wParam, TRANSPARENT);
+            HWND ctl = (HWND)lParam;
+            SetTextColor((HDC)wParam, ctl == s_sc.lblUpdStatus ? g_colCyan : g_colText);
+            return (LRESULT)g_brWell;
+        }
+        case WM_DRAWITEM: {
+            LPDRAWITEMSTRUCT dis = (LPDRAWITEMSTRUCT)lParam;
+            if (dis->CtlType == ODT_BUTTON) {
+                if (dis->CtlID == IDC_ACC_INTERFACE || dis->CtlID == IDC_ACC_UPDATE) {
+                    bool isOpen = (dis->CtlID == IDC_ACC_INTERFACE) ? s_ifaceOpen : s_updOpen;
+                    HBRUSH bgBr = CreateSolidBrush(g_colShell);
+                    FillRect(dis->hDC, &dis->rcItem, bgBr);
+                    DeleteObject(bgBr);
+                    FrameRect(dis->hDC, &dis->rcItem, g_brBorder);
+
+                    RECT txtRc = dis->rcItem;
+                    txtRc.left += 12;
+                    txtRc.right -= 28;
+                    SetBkMode(dis->hDC, TRANSPARENT);
+                    SetTextColor(dis->hDC, isOpen ? g_colCyan : g_colText);
+                    HFONT oldF = (HFONT)SelectObject(dis->hDC, g_fontBold);
+                    wchar_t title[64] = L"";
+                    GetWindowTextW(dis->hwndItem, title, 63);
+                    DrawTextW(dis->hDC, title, -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                    RECT chevRc = { dis->rcItem.right - 26, dis->rcItem.top, dis->rcItem.right - 8, dis->rcItem.bottom };
+                    SetTextColor(dis->hDC, g_colMuted);
+                    DrawTextW(dis->hDC, isOpen ? L"▼" : L"▶", -1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    SelectObject(dis->hDC, oldF);
+                    return TRUE;
+                }
+
+                if (dis->CtlID == IDC_SET_AUTO_UPD) {
+                    FillRect(dis->hDC, &dis->rcItem, g_brWell);
+                    RECT box = { dis->rcItem.left + 2, dis->rcItem.top + 4, dis->rcItem.left + 18, dis->rcItem.top + 20 };
+                    HBRUSH bxBr = CreateSolidBrush(g_autoUpdate ? g_colGreen : g_colSurface);
+                    FillRect(dis->hDC, &box, bxBr);
+                    DeleteObject(bxBr);
+                    FrameRect(dis->hDC, &box, g_brBorder);
+
+                    SetBkMode(dis->hDC, TRANSPARENT);
+                    if (g_autoUpdate) {
+                        SetTextColor(dis->hDC, RGB(255, 255, 255));
+                        HFONT oldF = (HFONT)SelectObject(dis->hDC, g_fontBold);
+                        DrawTextW(dis->hDC, L"✓", -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        SelectObject(dis->hDC, oldF);
+                    }
+
+                    RECT txtRc = dis->rcItem;
+                    txtRc.left += 26;
+                    SetTextColor(dis->hDC, g_colText);
+                    HFONT oldF = (HFONT)SelectObject(dis->hDC, g_fontUi);
+                    wchar_t txt[128] = L"";
+                    GetWindowTextW(dis->hwndItem, txt, 127);
+                    DrawTextW(dis->hDC, txt, -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    SelectObject(dis->hDC, oldF);
+                    return TRUE;
+                }
+
+                COLORREF swatch = g_colSurface;
+                bool isSwatch = true;
+                if (dis->CtlID == IDC_SET_COL_SHELL) swatch = g_colShell;
+                else if (dis->CtlID == IDC_SET_COL_CANVAS) swatch = g_colCanvas;
+                else if (dis->CtlID == IDC_SET_COL_LEFT) swatch = g_colLeftPanel;
+                else if (dis->CtlID == IDC_SET_COL_RIGHT) swatch = g_colRightPanel;
+                else if (dis->CtlID == IDC_SET_COL_WELL) swatch = g_colWell;
+                else if (dis->CtlID == IDC_SET_COL_CYAN) swatch = g_colCyan;
+                else if (dis->CtlID == IDC_SET_COL_GREEN) swatch = g_colGreen;
+                else isSwatch = false;
+
+                if (isSwatch) {
+                    HBRUSH bgBr = CreateSolidBrush(g_colSurface);
+                    FillRect(dis->hDC, &dis->rcItem, bgBr);
+                    DeleteObject(bgBr);
+
+                    RECT swRc = { dis->rcItem.left + 6, dis->rcItem.top + 5, dis->rcItem.left + 26, dis->rcItem.bottom - 5 };
+                    HBRUSH swBr = CreateSolidBrush(swatch);
+                    FillRect(dis->hDC, &swRc, swBr);
+                    DeleteObject(swBr);
+                    FrameRect(dis->hDC, &swRc, g_brBorder);
+                    FrameRect(dis->hDC, &dis->rcItem, g_brBorder);
+
+                    RECT txtRc = dis->rcItem;
+                    txtRc.left += 34;
+                    SetBkMode(dis->hDC, TRANSPARENT);
+                    SetTextColor(dis->hDC, g_colText);
+                    HFONT oldF = (HFONT)SelectObject(dis->hDC, g_fontUi);
+                    DrawTextW(dis->hDC, L"Змінити...", -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    SelectObject(dis->hDC, oldF);
+                } else {
+                    bool isPrimary = (dis->CtlID == IDC_SET_OK || dis->CtlID == IDC_UPD_CHECK);
+                    bool isDisabled = (dis->itemState & ODS_DISABLED) != 0;
+                    COLORREF bg = isDisabled ? RGB(28, 38, 50) : (isPrimary ? g_colBlue : g_colSurface);
+                    HBRUSH bgBr = CreateSolidBrush(bg);
+                    FillRect(dis->hDC, &dis->rcItem, bgBr);
+                    DeleteObject(bgBr);
+                    FrameRect(dis->hDC, &dis->rcItem, g_brBorder);
+
+                    wchar_t txt[64] = L"";
+                    GetWindowTextW(dis->hwndItem, txt, 63);
+                    SetBkMode(dis->hDC, TRANSPARENT);
+                    SetTextColor(dis->hDC, isDisabled ? RGB(95, 105, 118) : (isPrimary ? RGB(255, 255, 255) : g_colCyan));
+                    HFONT oldF = (HFONT)SelectObject(dis->hDC, g_fontBold);
+                    DrawTextW(dis->hDC, txt, -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    SelectObject(dis->hDC, oldF);
+                }
+                return TRUE;
+            }
+            break;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wParam);
+            int code = HIWORD(wParam);
+            if (id == IDC_ACC_INTERFACE) {
+                s_ifaceOpen = !s_ifaceOpen;
+                SetTimer(hwnd, 1, 16, NULL);
+            } else if (id == IDC_ACC_UPDATE) {
+                s_updOpen = !s_updOpen;
+                SetTimer(hwnd, 1, 16, NULL);
+            } else if (id == IDC_SET_SCALE && code == CBN_SELCHANGE) {
+                int s = (int)SendMessageW(s_sc.cmbScale, CB_GETCURSEL, 0, 0);
+                int scales[] = { 85, 100, 115, 130 };
+                if (s >= 0 && s < 4) {
+                    g_uiScale = scales[s];
+                    save_ini_settings();
+                    apply_theme_and_relayout();
+                }
+            } else if (id == IDC_SET_COL_SHELL && pick_color_dialog(hwnd, &g_colShell)) {
+                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+            } else if (id == IDC_SET_COL_CANVAS && pick_color_dialog(hwnd, &g_colCanvas)) {
+                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+            } else if (id == IDC_SET_COL_LEFT && pick_color_dialog(hwnd, &g_colLeftPanel)) {
+                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+            } else if (id == IDC_SET_COL_RIGHT && pick_color_dialog(hwnd, &g_colRightPanel)) {
+                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+            } else if (id == IDC_SET_COL_WELL && pick_color_dialog(hwnd, &g_colWell)) {
+                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+            } else if (id == IDC_SET_COL_CYAN && pick_color_dialog(hwnd, &g_colCyan)) {
+                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+            } else if (id == IDC_SET_COL_GREEN && pick_color_dialog(hwnd, &g_colGreen)) {
+                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+            } else if (id == IDC_SET_RESET) {
+                g_uiScale       = 100;
+                g_colShell      = RGB(23, 26, 33);
+                g_colCanvas     = RGB(27, 40, 56);
+                g_colLeftPanel  = RGB(22, 32, 45);
+                g_colRightPanel = RGB(22, 32, 45);
+                g_colWell       = RGB(14, 20, 27);
+                g_colCyan       = RGB(102, 192, 244);
+                g_colGreen      = RGB(91, 163, 43);
+                SendMessageW(s_sc.cmbScale, CB_SETCURSEL, 1, 0);
+                save_ini_settings();
+                apply_theme_and_relayout();
+                InvalidateRect(hwnd, NULL, TRUE);
+            } else if (id == IDC_SET_AUTO_UPD) {
+                g_autoUpdate = !g_autoUpdate;
+                save_ini_settings();
+                InvalidateRect(s_sc.chkAutoUpd, NULL, TRUE);
+            } else if (id == IDC_UPD_CHECK) {
+                SetWindowTextW(s_sc.lblUpdStatus, L"Перевірка оновлень на GitHub...");
+                UpdateWindow(s_sc.lblUpdStatus);
+                wchar_t status[512] = L"";
+                bool hasNewer = false;
+                bool ok = check_github_release(status, 512, g_remoteReleaseUrl, 512, &hasNewer);
+                SetWindowTextW(s_sc.lblUpdStatus, status);
+                EnableWindow(s_sc.btnUpdOpenUrl, ok && wcslen(g_remoteReleaseUrl) > 0);
+            } else if (id == IDC_UPD_OPEN_URL) {
+                if (wcslen(g_remoteReleaseUrl) > 0) {
+                    ShellExecuteW(hwnd, L"open", g_remoteReleaseUrl, NULL, NULL, SW_SHOWNORMAL);
+                }
+            } else if (id == IDC_SET_OK) {
+                KillTimer(hwnd, 1);
+                DestroyWindow(hwnd);
+            }
+            break;
+        }
+        case WM_CLOSE:
+            KillTimer(hwnd, 1);
+            DestroyWindow(hwnd);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static void open_settings_dialog(void) {
+    static bool registered = false;
+    HINSTANCE hInst = GetModuleHandle(NULL);
+    if (!registered) {
+        WNDCLASSEXW wc = {0};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = SettingsWndProc;
+        wc.hInstance = hInst;
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.lpszClassName = L"FolderCreatorSettingsWnd";
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+
+    RECT rc;
+    GetWindowRect(g_hwndMain, &rc);
+    int w = SETTINGS_W, h = 620;
+    int x = rc.left + ((rc.right - rc.left) - w) / 2;
+    int y = rc.top + ((rc.bottom - rc.top) - h) / 2;
+
+    HWND dlg = CreateWindowExW(
+        WS_EX_DLGMODALFRAME,
+        L"FolderCreatorSettingsWnd",
+        L"Налаштування — FolderCreator v" APP_VERSION,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        x, y, w, h,
+        g_hwndMain, NULL, hInst, NULL
+    );
+    ShowWindow(dlg, SW_SHOW);
 }
 
 static HWND make_label(HWND parent, const wchar_t *text, HFONT font) {
@@ -1053,29 +1891,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_CREATE: {
             g_hwndMain = hwnd;
             enable_dark_titlebar(hwnd);
-
-            g_brShell = CreateSolidBrush(COL_SHELL);
-            g_brCanvas = CreateSolidBrush(COL_CANVAS);
-            g_brPanel = CreateSolidBrush(COL_PANEL);
-            g_brWell = CreateSolidBrush(COL_WELL);
-            g_brBorder = CreateSolidBrush(COL_BORDER);
-
-            g_fontUi = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-            g_fontBold = CreateFontW(-14, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-            g_fontTitle = CreateFontW(-19, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-            g_fontMono = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
+            init_ini_path();
+            load_ini_settings();
+            rebuild_fonts_and_brushes();
 
             HINSTANCE hInst = GetModuleHandle(NULL);
+            g_bmpLogoSm = (HBITMAP)LoadImageW(hInst, MAKEINTRESOURCEW(10), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+            g_bmpLogoCard = (HBITMAP)LoadImageW(hInst, MAKEINTRESOURCEW(11), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+
+            // Top Header Consolidated Settings Button
+            g_btnSettings = make_button(hwnd, L"Налаштування · v" APP_VERSION, IDC_BTN_SETTINGS);
 
             // Left Controls
             g_lblLeftHdr = make_label(hwnd, L"1. Вхідний список папок (стовпцем або через кому)", g_fontBold);
             g_cmbDelim = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 140, 200, hwnd, (HMENU)IDC_CMB_DELIM, hInst, NULL);
-            SendMessageW(g_cmbDelim, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
             SendMessageW(g_cmbDelim, CB_ADDSTRING, 0, (LPARAM)L"Авто-режим");
             SendMessageW(g_cmbDelim, CB_ADDSTRING, 0, (LPARAM)L"Список (рядки)");
             SendMessageW(g_cmbDelim, CB_ADDSTRING, 0, (LPARAM)L"Через кому");
@@ -1088,7 +1918,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_editInput = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", NULL,
                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_TABSTOP,
                 0, 0, 300, 200, hwnd, (HMENU)IDC_EDIT_INPUT, hInst, NULL);
-            SendMessageW(g_editInput, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
 
             g_lblNumHdr = make_label(hwnd, L"2. Нумерація та вибір кроку", g_fontBold);
             g_lblNumPreview = make_label(hwnd, L"Приклад: 01_Папка · 02_Папка", g_fontMono);
@@ -1096,7 +1925,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_lblNumMode = make_label(hwnd, L"Тип нумерації:", g_fontUi);
             g_cmbNumMode = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 300, 220, hwnd, (HMENU)IDC_CMB_NUM_MODE, hInst, NULL);
-            SendMessageW(g_cmbNumMode, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Без нумерації");
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Число з кроком (01, 02, 03...)");
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Слово + число з кроком (Етап 01...)");
@@ -1108,17 +1936,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_lblStart = make_label(hwnd, L"Початок:", g_fontUi);
             g_editStart = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"1",
                 WS_CHILD | WS_VISIBLE | ES_NUMBER | WS_TABSTOP, 0, 0, 80, 24, hwnd, (HMENU)IDC_EDIT_START, hInst, NULL);
-            SendMessageW(g_editStart, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
 
             g_lblStep = make_label(hwnd, L"Крок:", g_fontUi);
             g_editStep = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"1",
                 WS_CHILD | WS_VISIBLE | ES_NUMBER | WS_TABSTOP, 0, 0, 80, 24, hwnd, (HMENU)IDC_EDIT_STEP, hInst, NULL);
-            SendMessageW(g_editStep, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
 
             g_lblDigits = make_label(hwnd, L"Цифр:", g_fontUi);
             g_cmbDigits = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 80, 200, hwnd, (HMENU)IDC_CMB_DIGITS, hInst, NULL);
-            SendMessageW(g_cmbDigits, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
             SendMessageW(g_cmbDigits, CB_ADDSTRING, 0, (LPARAM)L"1 (1, 2)");
             SendMessageW(g_cmbDigits, CB_ADDSTRING, 0, (LPARAM)L"2 (01, 02)");
             SendMessageW(g_cmbDigits, CB_ADDSTRING, 0, (LPARAM)L"3 (001)");
@@ -1128,12 +1953,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_lblWord = make_label(hwnd, L"Слово або слова через кому:", g_fontUi);
             g_editWord = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Етап",
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, 0, 0, 300, 24, hwnd, (HMENU)IDC_EDIT_WORD, hInst, NULL);
-            SendMessageW(g_editWord, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
 
             g_lblPos = make_label(hwnd, L"Позиція:", g_fontUi);
             g_cmbPos = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 140, 200, hwnd, (HMENU)IDC_CMB_POS, hInst, NULL);
-            SendMessageW(g_cmbPos, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
             SendMessageW(g_cmbPos, CB_ADDSTRING, 0, (LPARAM)L"На початку (Префікс)");
             SendMessageW(g_cmbPos, CB_ADDSTRING, 0, (LPARAM)L"В кінці (Суфікс)");
             SendMessageW(g_cmbPos, CB_SETCURSEL, 0, 0);
@@ -1141,7 +1964,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_lblSep = make_label(hwnd, L"Розділювач:", g_fontUi);
             g_cmbSep = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 140, 200, hwnd, (HMENU)IDC_CMB_SEP, hInst, NULL);
-            SendMessageW(g_cmbSep, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
             SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)L"_ (підкреслення)");
             SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)L"- (дефіс)");
             SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)L"пробіл");
@@ -1153,12 +1975,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_lblDrive = make_label(hwnd, L"Диск Windows:", g_fontUi);
             g_cmbDrive = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 150, 220, hwnd, (HMENU)IDC_CMB_DRIVE, hInst, NULL);
-            SendMessageW(g_cmbDrive, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
 
             g_lblSubPath = make_label(hwnd, L"Тека на диску (шлях):", g_fontUi);
             g_editSubPath = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Projects\\2026",
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, 0, 0, 280, 24, hwnd, (HMENU)IDC_EDIT_SUBPATH, hInst, NULL);
-            SendMessageW(g_editSubPath, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
 
             g_btnBrowse = make_button(hwnd, L"Огляд...", IDC_BTN_BROWSE);
             g_lblTargetPath = make_label(hwnd, L"Цільовий шлях:", g_fontMono);
@@ -1171,11 +1991,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_listPreview = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, NULL,
                 WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_EDITLABELS | WS_TABSTOP,
                 0, 0, 500, 300, hwnd, (HMENU)IDC_LIST_PREVIEW, hInst, NULL);
-            SendMessageW(g_listPreview, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
             ListView_SetExtendedListViewStyle(g_listPreview, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
-            ListView_SetBkColor(g_listPreview, COL_WELL);
-            ListView_SetTextBkColor(g_listPreview, COL_WELL);
-            ListView_SetTextColor(g_listPreview, COL_TEXT);
 
             LVCOLUMNW col = {0};
             col.mask = LVCF_TEXT | LVCF_WIDTH;
@@ -1192,7 +2008,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_lblEditSel = make_label(hwnd, L"Редагувати вибрану:", g_fontUi);
             g_editRowName = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, 0, 0, 300, 24, hwnd, (HMENU)IDC_EDIT_ROW_NAME, hInst, NULL);
-            SendMessageW(g_editRowName, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
             EnableWindow(g_editRowName, FALSE);
 
             g_lblStatus = make_label(hwnd, L"Готово до створення", g_fontUi);
@@ -1200,6 +2015,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             EnableWindow(g_btnOpenDir, FALSE);
             g_btnCreate = make_button(hwnd, L"Створити", IDC_BTN_CREATE);
 
+            apply_fonts_to_all();
             populate_windows_drives();
 
             g_suppressEvents = true;
@@ -1212,6 +2028,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             RECT rc;
             GetClientRect(hwnd, &rc);
             layout_controls(rc.right - rc.left, rc.bottom - rc.top);
+
+            if (g_autoUpdate) {
+                HANDLE hTh = CreateThread(NULL, 0, startup_update_thread, hwnd, 0, NULL);
+                if (hTh) CloseHandle(hTh);
+            }
+            return 0;
+        }
+
+        case WM_APP_UPD_DONE: {
+            if (wcslen(g_startupUpdateBanner) > 0 && g_lblStatus) {
+                SetWindowTextW(g_lblStatus, g_startupUpdateBanner);
+            }
             return 0;
         }
 
@@ -1237,30 +2065,44 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int W = rc.right - rc.left;
             int H = rc.bottom - rc.top;
 
-            // Top Steam Shell Bar
-            RECT hdr = {0, 0, W, 52};
+            int headerH = sc(52);
+            RECT hdr = {0, 0, W, headerH};
             FillRect(hdc, &hdr, g_brShell);
 
-            RECT hdrLine = {0, 51, W, 52};
+            RECT hdrLine = {0, headerH - 1, W, headerH};
             FillRect(hdc, &hdrLine, g_brBorder);
+
+            int logoX = sc(14);
+            int textStartX = sc(16);
+            if (g_bmpLogoSm) {
+                int lw = sc(48);
+                int lh = sc(38);
+                int ly = (headerH - lh) / 2;
+                HDC memDc = CreateCompatibleDC(hdc);
+                HBITMAP oldBmp = (HBITMAP)SelectObject(memDc, g_bmpLogoSm);
+                SetStretchBltMode(hdc, HALFTONE);
+                StretchBlt(hdc, logoX, ly, lw, lh, memDc, 0, 0, 48, 38, SRCCOPY);
+                SelectObject(memDc, oldBmp);
+                DeleteDC(memDc);
+                textStartX = logoX + lw + sc(10);
+            }
 
             SetBkMode(hdc, TRANSPARENT);
             HFONT oldF = (HFONT)SelectObject(hdc, g_fontTitle);
-            SetTextColor(hdc, COL_TEXT);
-            RECT rBrand = {16, 12, 220, 40};
+            SetTextColor(hdc, g_colText);
+            RECT rBrand = {textStartX, sc(10), textStartX + sc(180), headerH - sc(10)};
             DrawTextW(hdc, L"FOLDERCREATOR", -1, &rBrand, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             SelectObject(hdc, g_fontUi);
-            SetTextColor(hdc, COL_CYAN);
-            RECT rSub = {190, 14, 460, 40};
-            DrawTextW(hdc, L"Portable Windows Edition", -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            SetTextColor(hdc, g_colCyan);
+            RECT rSub = {textStartX + sc(168), sc(12), textStartX + sc(480), headerH - sc(10)};
+            DrawTextW(hdc, L"v" APP_VERSION L" · " APP_DEVELOPER, -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             SelectObject(hdc, oldF);
 
-            // Left and Right Steam Panels
-            int margin = 12, gap = 12, headerH = 52;
-            int leftW = (int)(W * 0.39);
-            if (leftW < 360) leftW = 360;
-            if (leftW > 480) leftW = 480;
+            int margin = sc(12), gap = sc(12);
+            int leftW = (int)(W * 0.40);
+            if (leftW < sc(350)) leftW = sc(350);
+            if (leftW > sc(520)) leftW = sc(520);
 
             int contentY = headerH + margin;
             int contentH = H - headerH - margin * 2;
@@ -1270,14 +2112,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             RECT rLeft = {margin, contentY, margin + leftW, contentY + contentH};
             RECT rRight = {rightX, contentY, rightX + rightW, contentY + contentH};
 
-            FillRect(hdc, &rLeft, g_brPanel);
+            FillRect(hdc, &rLeft, g_brLeftPanel);
             FrameRect(hdc, &rLeft, g_brBorder);
 
-            FillRect(hdc, &rRight, g_brPanel);
+            FillRect(hdc, &rRight, g_brRightPanel);
             FrameRect(hdc, &rRight, g_brBorder);
 
-            // Bottom Action Bar inside Right Panel
-            RECT rBot = {rightX + 1, contentY + contentH - 56, rightX + rightW - 1, contentY + contentH - 1};
+            RECT rBot = {rightX + 1, contentY + contentH - sc(56), rightX + rightW - 1, contentY + contentH - 1};
             FillRect(hdc, &rBot, g_brShell);
 
             EndPaint(hwnd, &ps);
@@ -1297,27 +2138,32 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             HDC hdc = (HDC)wParam;
             HWND ctl = (HWND)lParam;
             SetBkMode(hdc, TRANSPARENT);
+            bool isLeft = (ctl == g_lblLeftHdr || ctl == g_lblNumHdr || ctl == g_lblNumPreview ||
+                           ctl == g_lblNumMode || ctl == g_lblStart || ctl == g_lblStep ||
+                           ctl == g_lblDigits || ctl == g_lblWord || ctl == g_lblPos || ctl == g_lblSep);
+            HBRUSH panelBr = isLeft ? g_brLeftPanel : g_brRightPanel;
+
             if (ctl == g_lblLeftHdr || ctl == g_lblNumHdr || ctl == g_lblRightHdr || ctl == g_lblPreviewHdr) {
-                SetTextColor(hdc, COL_TEXT);
-                return (LRESULT)g_brPanel;
+                SetTextColor(hdc, g_colText);
+                return (LRESULT)panelBr;
             }
             if (ctl == g_lblNumPreview || ctl == g_lblTargetPath) {
-                SetTextColor(hdc, COL_CYAN);
-                return (LRESULT)g_brPanel;
+                SetTextColor(hdc, g_colCyan);
+                return (LRESULT)panelBr;
             }
             if (ctl == g_lblStatus) {
-                SetTextColor(hdc, COL_CYAN);
+                SetTextColor(hdc, g_colCyan);
                 return (LRESULT)g_brShell;
             }
-            SetTextColor(hdc, COL_MUTED);
-            return (LRESULT)g_brPanel;
+            SetTextColor(hdc, g_colMuted);
+            return (LRESULT)panelBr;
         }
 
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORLISTBOX: {
             HDC hdc = (HDC)wParam;
-            SetTextColor(hdc, COL_TEXT);
-            SetBkColor(hdc, COL_WELL);
+            SetTextColor(hdc, g_colText);
+            SetBkColor(hdc, g_colWell);
             return (LRESULT)g_brWell;
         }
 
@@ -1361,7 +2207,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int code = HIWORD(wParam);
             if (g_suppressEvents) break;
 
-            if (id == IDC_EDIT_INPUT && code == EN_CHANGE) {
+            if (id == IDC_BTN_SETTINGS) {
+                open_settings_dialog();
+            } else if (id == IDC_EDIT_INPUT && code == EN_CHANGE) {
                 clear_manual_state();
                 rebuild_preview();
             } else if ((id == IDC_CMB_DELIM || id == IDC_CMB_NUM_MODE || id == IDC_CMB_DIGITS ||
@@ -1447,9 +2295,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_DESTROY: {
             free_rows();
             clear_manual_state();
+            if (g_bmpLogoSm) DeleteObject(g_bmpLogoSm);
+            if (g_bmpLogoCard) DeleteObject(g_bmpLogoCard);
             DeleteObject(g_brShell);
             DeleteObject(g_brCanvas);
-            DeleteObject(g_brPanel);
+            DeleteObject(g_brLeftPanel);
+            DeleteObject(g_brRightPanel);
             DeleteObject(g_brWell);
             DeleteObject(g_brBorder);
             DeleteObject(g_fontUi);
@@ -1486,9 +2337,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     HWND hwnd = CreateWindowExW(
         0,
         L"FolderCreatorSteamWin32",
-        L"FolderCreator Portable — Масове створення папок у Windows",
+        L"FolderCreator Portable v" APP_VERSION L" — " APP_DEVELOPER,
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1140, 720,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1180, 730,
         NULL, NULL, hInstance, NULL
     );
 

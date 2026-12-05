@@ -19,8 +19,8 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION             L"1.0.9"
-#define APP_LAST_UPDATED        L"05.12.2026, 01:49"
+#define APP_VERSION             L"1.0.10"
+#define APP_LAST_UPDATED        L"05.12.2026, 02:04"
 #define APP_DEVELOPER           L"Developed by Artem Leonidovych"
 #define OFFICIAL_GH_REPO        L"ArtemLeonidovych/FolderCreator"
 #define SHARED_APP_HOST         L"ais-pre-jffvusxiawrt6tpswe5lg4-683879644881.europe-west1.run.app"
@@ -1295,7 +1295,8 @@ static bool pick_color_dialog(HWND owner, COLORREF *col) {
 
 static const wchar_t *kOfficialGhRepos[] = {
     OFFICIAL_GH_REPO,
-    L"ArtemNaherniuk/FolderCreator"
+    L"ArtemNaherniuk/FolderCreator",
+    L"Artem-Naherniuk/FolderCreator"
 };
 
 static wchar_t g_remoteReleaseUrl[512] = L"";
@@ -1355,7 +1356,7 @@ static bool winhttp_fetch_once(DWORD accessType, const wchar_t *host, INTERNET_P
 
     HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path, NULL,
                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                            useSsl ? WINHTTP_FLAG_SECURE : 0);
+                                            WINHTTP_FLAG_REFRESH | (useSsl ? WINHTTP_FLAG_SECURE : 0));
     if (!hRequest) {
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
@@ -1365,10 +1366,17 @@ static bool winhttp_fetch_once(DWORD accessType, const wchar_t *host, INTERNET_P
     DWORD redir = followRedirects ? WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS : WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
 
-    if (acceptHdr && acceptHdr[0]) {
-        wchar_t hdr[256];
-        _snwprintf(hdr, 255, L"Accept: %ls\r\nCache-Control: no-cache\r\n", acceptHdr);
-        hdr[255] = L'\0';
+    {
+        wchar_t hdr[320];
+        if (acceptHdr && acceptHdr[0]) {
+            _snwprintf(hdr, 319,
+                L"Accept: %ls\r\nCache-Control: no-cache, no-store, must-revalidate\r\nPragma: no-cache\r\n",
+                acceptHdr);
+        } else {
+            _snwprintf(hdr, 319,
+                L"Cache-Control: no-cache, no-store, must-revalidate\r\nPragma: no-cache\r\n");
+        }
+        hdr[319] = L'\0';
         WinHttpAddRequestHeaders(hRequest, hdr, -1L, WINHTTP_ADDREQ_FLAG_ADD);
     }
 
@@ -1578,21 +1586,143 @@ static void extract_tag_from_location(const wchar_t *loc, char *tagUtf8, size_t 
     }
 }
 
-static void extract_tag_from_tags_html(const char *html, const char *repoUtf8, char *tagUtf8, size_t tagCap) {
-    if (!html || !repoUtf8 || !tagUtf8 || tagCap == 0) return;
+static void parse_semver_utf8(const char *s, int *maj, int *min, int *pat, bool *ok) {
+    *maj = 0; *min = 0; *pat = 0;
+    if (ok) *ok = false;
+    if (!s) return;
+    while (*s == 'v' || *s == 'V' || *s == ' ' || *s == '\t') s++;
+    if (*s < '0' || *s > '9') return;
+    char *p = (char *)s;
+    *maj = (int)strtol(p, &p, 10);
+    if (*p == '.') {
+        p++;
+        *min = (int)strtol(p, &p, 10);
+    }
+    if (*p == '.') {
+        p++;
+        *pat = (int)strtol(p, &p, 10);
+    }
+    if (ok) *ok = true;
+}
+
+static int compare_semver_utf8(const char *remote, const char *local) {
+    int rm = 0, rn = 0, rp = 0;
+    int lm = 0, ln = 0, lp = 0;
+    bool rOk = false, lOk = false;
+    parse_semver_utf8(remote, &rm, &rn, &rp, &rOk);
+    parse_semver_utf8(local, &lm, &ln, &lp, &lOk);
+    if (!rOk && !lOk) return 0;
+    if (rOk && !lOk) return 1;
+    if (!rOk && lOk) return -1;
+    if (rm != lm) return (rm > lm) ? 1 : -1;
+    if (rn != ln) return (rn > ln) ? 1 : -1;
+    if (rp != lp) return (rp > lp) ? 1 : -1;
+    return 0;
+}
+
+static void consider_candidate(char *bestTag, size_t tagCap,
+                               char *bestUrl, size_t urlCap,
+                               char *bestExe, size_t exeCap,
+                               char *bestFallback, size_t fallbackCap,
+                               const char *candTag, const char *candUrl,
+                               const char *candExe, const char *candFallback) {
+    if (!candTag || !candTag[0]) return;
+    int m = 0, n = 0, p = 0;
+    bool valid = false;
+    parse_semver_utf8(candTag, &m, &n, &p, &valid);
+    if (!valid) return;
+
+    int cmp = bestTag[0] ? compare_semver_utf8(candTag, bestTag) : 1;
+    if (cmp > 0) {
+        strncpy(bestTag, candTag, tagCap - 1);
+        bestTag[tagCap - 1] = '\0';
+        if (candUrl && candUrl[0]) {
+            strncpy(bestUrl, candUrl, urlCap - 1);
+            bestUrl[urlCap - 1] = '\0';
+        } else {
+            bestUrl[0] = '\0';
+        }
+        if (candExe && candExe[0]) {
+            strncpy(bestExe, candExe, exeCap - 1);
+            bestExe[exeCap - 1] = '\0';
+        } else {
+            bestExe[0] = '\0';
+        }
+        if (candFallback && candFallback[0]) {
+            strncpy(bestFallback, candFallback, fallbackCap - 1);
+            bestFallback[fallbackCap - 1] = '\0';
+        } else {
+            bestFallback[0] = '\0';
+        }
+    } else if (cmp == 0) {
+        if (!bestUrl[0] && candUrl && candUrl[0]) {
+            strncpy(bestUrl, candUrl, urlCap - 1);
+            bestUrl[urlCap - 1] = '\0';
+        }
+        if (!bestExe[0] && candExe && candExe[0]) {
+            strncpy(bestExe, candExe, exeCap - 1);
+            bestExe[exeCap - 1] = '\0';
+        }
+        if (!bestFallback[0] && candFallback && candFallback[0]) {
+            strncpy(bestFallback, candFallback, fallbackCap - 1);
+            bestFallback[fallbackCap - 1] = '\0';
+        }
+    }
+}
+
+static bool extract_app_version_ts(const char *src, char *out, size_t outCap) {
+    if (!src || !out || outCap == 0) return false;
+    out[0] = '\0';
+    const char *cur = strstr(src, "APP_VERSION");
+    if (!cur) return false;
+    const char *eq = strchr(cur, '=');
+    if (!eq) return false;
+    const char *p = eq + 1;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '\'' && *p != '"') return false;
+    char quote = *p++;
+    size_t i = 0;
+    while (*p && *p != quote && i + 1 < outCap) {
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+    return i > 0;
+}
+
+static void extract_best_tag_from_html(const char *html, const char *repoUtf8, char *bestTag, size_t tagCap) {
+    if (!html || !repoUtf8 || !bestTag || tagCap == 0) return;
     char needle[320];
     _snprintf(needle, sizeof(needle) - 1, "/%s/releases/tag/", repoUtf8);
     needle[sizeof(needle) - 1] = '\0';
-    const char *pos = strstr(html, needle);
-    if (!pos) return;
-    pos += strlen(needle);
-    size_t i = 0;
-    while (pos[i] && pos[i] != '"' && pos[i] != '\'' && pos[i] != '?' && pos[i] != '#' &&
-           pos[i] != '<' && pos[i] != '/' && i + 1 < tagCap) {
-        tagUtf8[i] = pos[i];
-        i++;
+    size_t needleLen = strlen(needle);
+    if (needleLen == 0) return;
+
+    const char *cur = html;
+    while (*cur) {
+        if (*cur == '/' && _strnicmp(cur, needle, needleLen) == 0) {
+            const char *pos = cur + needleLen;
+            char cand[128];
+            size_t i = 0;
+            while (pos[i] && pos[i] != '"' && pos[i] != '\'' && pos[i] != '?' && pos[i] != '#' &&
+                   pos[i] != '<' && pos[i] != '/' && pos[i] != ' ' && i + 1 < sizeof(cand)) {
+                cand[i] = pos[i];
+                i++;
+            }
+            cand[i] = '\0';
+            if (cand[0]) {
+                bool valid = false;
+                int m = 0, n = 0, p = 0;
+                parse_semver_utf8(cand, &m, &n, &p, &valid);
+                if (valid && (!bestTag[0] || compare_semver_utf8(cand, bestTag) > 0)) {
+                    strncpy(bestTag, cand, tagCap - 1);
+                    bestTag[tagCap - 1] = '\0';
+                }
+            }
+            cur = pos + i;
+        } else {
+            cur++;
+        }
     }
-    tagUtf8[i] = '\0';
 }
 
 static void resolve_url_against_host(const char *rawUrl, const wchar_t *host, wchar_t *outW, size_t outCap) {
@@ -1630,38 +1760,74 @@ static bool try_check_gh_repo(const wchar_t *repoW,
     wchar_t path[512];
     DWORD code = 0, len = 0;
     char *body = NULL;
+    ULONGLONG tick = GetTickCount64();
+    const wchar_t *bestBranch = L"main";
 
-    // 1) Primary (zero rate limit): raw.githubusercontent.com/<repo>/{main,master}/{public/version.json,version.json}
-    const wchar_t *foundBranch = L"main";
-    for (int b = 0; b < 2 && !tagUtf8[0]; b++) {
-        for (int p = 0; p < 2 && !tagUtf8[0]; p++) {
-            _snwprintf(path, 511, L"/%ls/%ls/%ls", repoW, branches[b], manifestPaths[p]);
+    // 1) Raw manifests & appMeta.ts across main/master (cache-busted, zero API rate limit)
+    for (int b = 0; b < 2; b++) {
+        for (int p = 0; p < 2; p++) {
+            _snwprintf(path, 511, L"/%ls/%ls/%ls?t=%llu", repoW, branches[b], manifestPaths[p], tick);
             path[511] = L'\0';
             body = NULL;
             if (winhttp_get_buf(L"raw.githubusercontent.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
                                 L"application/json", true, &code, &body, &len, NULL, 0)) {
                 *outAnyNet = true;
                 if (code == 200 && body) {
-                    if (!extract_json_string(body, "tag", tagUtf8, tagCap)) {
-                        extract_json_string(body, "version", tagUtf8, tagCap);
+                    char cTag[128] = "", cExe[512] = "", cUrl[512] = "", cFb[512] = "";
+                    if (!extract_json_string(body, "tag", cTag, sizeof(cTag))) {
+                        extract_json_string(body, "version", cTag, sizeof(cTag));
                     }
-                    extract_json_string(body, "exeUrl", exeUtf8, exeCap);
-                    if (tagUtf8[0]) {
+                    extract_json_string(body, "exeUrl", cExe, sizeof(cExe));
+                    if (cTag[0]) {
                         *outRepoExists = true;
-                        foundBranch = branches[b];
-                        _snprintf(fallbackExeUtf8, fallbackCap - 1,
+                        bestBranch = branches[b];
+                        _snprintf(cUrl, sizeof(cUrl) - 1, "https://github.com/%s/releases", repoUtf8);
+                        cUrl[sizeof(cUrl) - 1] = '\0';
+                        _snprintf(cFb, sizeof(cFb) - 1,
                                   "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
-                                  repoUtf8, foundBranch);
-                        fallbackExeUtf8[fallbackCap - 1] = '\0';
+                                  repoUtf8, branches[b]);
+                        cFb[sizeof(cFb) - 1] = '\0';
+                        if (!cExe[0]) {
+                            strncpy(cExe, cFb, sizeof(cExe) - 1);
+                            cExe[sizeof(cExe) - 1] = '\0';
+                        }
+                        consider_candidate(tagUtf8, tagCap, urlUtf8, urlCap, exeUtf8, exeCap,
+                                           fallbackExeUtf8, fallbackCap, cTag, cUrl, cExe, cFb);
                     }
                 }
                 free(body);
             }
         }
+
+        // Also check src/config/appMeta.ts in case source was pushed without version.json
+        _snwprintf(path, 511, L"/%ls/%ls/src/config/appMeta.ts?t=%llu", repoW, branches[b], tick);
+        path[511] = L'\0';
+        body = NULL;
+        if (winhttp_get_buf(L"raw.githubusercontent.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                            L"text/plain", true, &code, &body, &len, NULL, 0)) {
+            *outAnyNet = true;
+            if (code == 200 && body) {
+                char cTag[128] = "";
+                if (extract_app_version_ts(body, cTag, sizeof(cTag))) {
+                    *outRepoExists = true;
+                    bestBranch = branches[b];
+                    char cUrl[512] = "", cExe[512] = "";
+                    _snprintf(cUrl, sizeof(cUrl) - 1, "https://github.com/%s", repoUtf8);
+                    cUrl[sizeof(cUrl) - 1] = '\0';
+                    _snprintf(cExe, sizeof(cExe) - 1,
+                              "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
+                              repoUtf8, branches[b]);
+                    cExe[sizeof(cExe) - 1] = '\0';
+                    consider_candidate(tagUtf8, tagCap, urlUtf8, urlCap, exeUtf8, exeCap,
+                                       fallbackExeUtf8, fallbackCap, cTag, cUrl, cExe, cExe);
+                }
+            }
+            free(body);
+        }
     }
 
-    // 2) Secondary (zero API rate limit): github.com/<repo>/releases/latest redirect Location header
-    if (!tagUtf8[0]) {
+    // 2) Check github.com/<repo>/releases/latest redirect (zero API rate limit; never skip even if version.json matched!)
+    {
         wchar_t loc[512] = L"";
         _snwprintf(path, 511, L"/%ls/releases/latest", repoW);
         path[511] = L'\0';
@@ -1672,17 +1838,60 @@ static bool try_check_gh_repo(const wchar_t *repoW,
             free(body);
             if (code >= 200 && code < 400) *outRepoExists = true;
             if ((code == 301 || code == 302 || code == 307 || code == 308) && loc[0]) {
-                extract_tag_from_location(loc, tagUtf8, tagCap);
-                if (tagUtf8[0]) {
-                    WideCharToMultiByte(CP_UTF8, 0, loc, -1, urlUtf8, (int)urlCap - 1, NULL, NULL);
-                    urlUtf8[urlCap - 1] = '\0';
+                char cTag[128] = "", cUrl[512] = "", cExe[512] = "", cFb[512] = "";
+                extract_tag_from_location(loc, cTag, sizeof(cTag));
+                if (cTag[0]) {
+                    WideCharToMultiByte(CP_UTF8, 0, loc, -1, cUrl, sizeof(cUrl) - 1, NULL, NULL);
+                    cUrl[sizeof(cUrl) - 1] = '\0';
+                    _snprintf(cExe, sizeof(cExe) - 1,
+                              "https://github.com/%s/releases/download/%s/FolderCreator.exe",
+                              repoUtf8, cTag);
+                    cExe[sizeof(cExe) - 1] = '\0';
+                    _snprintf(cFb, sizeof(cFb) - 1,
+                              "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
+                              repoUtf8, bestBranch);
+                    cFb[sizeof(cFb) - 1] = '\0';
+                    consider_candidate(tagUtf8, tagCap, urlUtf8, urlCap, exeUtf8, exeCap,
+                                       fallbackExeUtf8, fallbackCap, cTag, cUrl, cExe, cFb);
                 }
             }
         }
     }
 
-    // 3) Tertiary (zero API rate limit): github.com/<repo>/tags HTML scan
-    if (!tagUtf8[0]) {
+    // 3) Scan github.com/<repo>/releases HTML (handles pre-releases too)
+    {
+        _snwprintf(path, 511, L"/%ls/releases", repoW);
+        path[511] = L'\0';
+        body = NULL;
+        if (winhttp_get_buf(L"github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                            L"text/html", true, &code, &body, &len, NULL, 0)) {
+            *outAnyNet = true;
+            if (code == 200 && body) {
+                *outRepoExists = true;
+                char cTag[128] = "";
+                extract_best_tag_from_html(body, repoUtf8, cTag, sizeof(cTag));
+                if (cTag[0]) {
+                    char cUrl[512] = "", cExe[512] = "", cFb[512] = "";
+                    _snprintf(cUrl, sizeof(cUrl) - 1, "https://github.com/%s/releases/tag/%s", repoUtf8, cTag);
+                    cUrl[sizeof(cUrl) - 1] = '\0';
+                    _snprintf(cExe, sizeof(cExe) - 1,
+                              "https://github.com/%s/releases/download/%s/FolderCreator.exe",
+                              repoUtf8, cTag);
+                    cExe[sizeof(cExe) - 1] = '\0';
+                    _snprintf(cFb, sizeof(cFb) - 1,
+                              "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
+                              repoUtf8, bestBranch);
+                    cFb[sizeof(cFb) - 1] = '\0';
+                    consider_candidate(tagUtf8, tagCap, urlUtf8, urlCap, exeUtf8, exeCap,
+                                       fallbackExeUtf8, fallbackCap, cTag, cUrl, cExe, cFb);
+                }
+            }
+            free(body);
+        }
+    }
+
+    // 4) Scan github.com/<repo>/tags HTML (highest semver across all tags)
+    {
         _snwprintf(path, 511, L"/%ls/tags", repoW);
         path[511] = L'\0';
         body = NULL;
@@ -1691,15 +1900,31 @@ static bool try_check_gh_repo(const wchar_t *repoW,
             *outAnyNet = true;
             if (code == 200 && body) {
                 *outRepoExists = true;
-                extract_tag_from_tags_html(body, repoUtf8, tagUtf8, tagCap);
+                char cTag[128] = "";
+                extract_best_tag_from_html(body, repoUtf8, cTag, sizeof(cTag));
+                if (cTag[0]) {
+                    char cUrl[512] = "", cExe[512] = "", cFb[512] = "";
+                    _snprintf(cUrl, sizeof(cUrl) - 1, "https://github.com/%s/releases/tag/%s", repoUtf8, cTag);
+                    cUrl[sizeof(cUrl) - 1] = '\0';
+                    _snprintf(cExe, sizeof(cExe) - 1,
+                              "https://github.com/%s/releases/download/%s/FolderCreator.exe",
+                              repoUtf8, cTag);
+                    cExe[sizeof(cExe) - 1] = '\0';
+                    _snprintf(cFb, sizeof(cFb) - 1,
+                              "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
+                              repoUtf8, bestBranch);
+                    cFb[sizeof(cFb) - 1] = '\0';
+                    consider_candidate(tagUtf8, tagCap, urlUtf8, urlCap, exeUtf8, exeCap,
+                                       fallbackExeUtf8, fallbackCap, cTag, cUrl, cExe, cFb);
+                }
             }
             free(body);
         }
     }
 
-    // 4) Optional GitHub API enrichment ONLY if tag not found yet or exact asset URL needed
+    // 5) Optional GitHub API check only if tag not found yet or exact asset URL needed
     if (!tagUtf8[0] || !exeUtf8[0]) {
-        _snwprintf(path, 511, L"/repos/%ls/releases/latest", repoW);
+        _snwprintf(path, 511, L"/repos/%ls/releases?per_page=1", repoW);
         path[511] = L'\0';
         body = NULL;
         if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
@@ -1707,13 +1932,20 @@ static bool try_check_gh_repo(const wchar_t *repoW,
             *outAnyNet = true;
             if (code == 200 && body) {
                 *outRepoExists = true;
-                if (!tagUtf8[0]) {
-                    if (!extract_json_string(body, "tag_name", tagUtf8, tagCap)) {
-                        extract_json_string(body, "name", tagUtf8, tagCap);
-                    }
+                char cTag[128] = "", cUrl[512] = "", cExe[512] = "", cFb[512] = "";
+                if (!extract_json_string(body, "tag_name", cTag, sizeof(cTag))) {
+                    extract_json_string(body, "name", cTag, sizeof(cTag));
                 }
-                if (!urlUtf8[0]) extract_json_string(body, "html_url", urlUtf8, urlCap);
-                extract_exe_asset_url(body, exeUtf8, exeCap);
+                extract_json_string(body, "html_url", cUrl, sizeof(cUrl));
+                extract_exe_asset_url(body, cExe, sizeof(cExe));
+                if (cTag[0]) {
+                    _snprintf(cFb, sizeof(cFb) - 1,
+                              "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
+                              repoUtf8, bestBranch);
+                    cFb[sizeof(cFb) - 1] = '\0';
+                    consider_candidate(tagUtf8, tagCap, urlUtf8, urlCap, exeUtf8, exeCap,
+                                       fallbackExeUtf8, fallbackCap, cTag, cUrl, cExe, cFb);
+                }
             }
             free(body);
         }
@@ -1730,7 +1962,7 @@ static bool try_check_gh_repo(const wchar_t *repoW,
         if (!fallbackExeUtf8[0]) {
             _snprintf(fallbackExeUtf8, fallbackCap - 1,
                       "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
-                      repoUtf8, foundBranch);
+                      repoUtf8, bestBranch);
             fallbackExeUtf8[fallbackCap - 1] = '\0';
         }
         return true;
@@ -1774,12 +2006,17 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
     int repoCount = (int)(sizeof(kOfficialGhRepos) / sizeof(kOfficialGhRepos[0]));
     for (int i = 0; i < repoCount; i++) {
         bool repoExists = false;
-        if (try_check_gh_repo(kOfficialGhRepos[i], tagUtf8, sizeof(tagUtf8),
-                              urlUtf8, sizeof(urlUtf8), exeUtf8, sizeof(exeUtf8),
-                              fallbackUtf8, sizeof(fallbackUtf8), &repoExists, &anyNetworkOk)) {
-            matchedRepo = kOfficialGhRepos[i];
+        char cTag[128] = "", cUrl[512] = "", cExe[512] = "", cFb[512] = "";
+        if (try_check_gh_repo(kOfficialGhRepos[i], cTag, sizeof(cTag),
+                              cUrl, sizeof(cUrl), cExe, sizeof(cExe),
+                              cFb, sizeof(cFb), &repoExists, &anyNetworkOk)) {
             anyRepoExists = true;
-            break;
+            if (!tagUtf8[0] || compare_semver_utf8(cTag, tagUtf8) > 0) {
+                matchedRepo = kOfficialGhRepos[i];
+                consider_candidate(tagUtf8, sizeof(tagUtf8), urlUtf8, sizeof(urlUtf8),
+                                   exeUtf8, sizeof(exeUtf8), fallbackUtf8, sizeof(fallbackUtf8),
+                                   cTag, cUrl, cExe, cFb);
+            }
         }
         if (repoExists) anyRepoExists = true;
     }
@@ -1819,7 +2056,10 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
     // 5) Hosted live release manifest fallback (/version.json on published app domain)
     DWORD code = 0, len = 0;
     char *body = NULL;
-    if (winhttp_get_buf(SHARED_APP_HOST, INTERNET_DEFAULT_HTTPS_PORT, L"/version.json", true,
+    wchar_t manifestPath[128];
+    _snwprintf(manifestPath, 127, L"/version.json?t=%llu", GetTickCount64());
+    manifestPath[127] = L'\0';
+    if (winhttp_get_buf(SHARED_APP_HOST, INTERNET_DEFAULT_HTTPS_PORT, manifestPath, true,
                         L"application/json", true, &code, &body, &len, NULL, 0)) {
         anyNetworkOk = true;
         if (code == 200 && body) {
@@ -1871,7 +2111,7 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
     if (anyRepoExists) {
         _snwprintf(outStatus, outCap - 1, L"У вас актуальна версія: v%ls (нових релізів ще не опубліковано).", APP_VERSION);
     } else {
-        _snwprintf(outStatus, outCap - 1, L"Локальна версія v%ls. Публічний репозиторій оновлень ще не створено.", APP_VERSION);
+        _snwprintf(outStatus, outCap - 1, L"Публічний репозиторій оновлень на GitHub не знайдено (404) або приватний. Поточна: v%ls", APP_VERSION);
     }
     outStatus[outCap - 1] = L'\0';
     return true;
@@ -2087,7 +2327,7 @@ static void draw_alpha_bitmap(HDC hdc, HBITMAP hBmp, int dstX, int dstY, int dst
 // =========================================================================
 #define SETTINGS_W 520
 #define IFACE_MAX_H 392
-#define UPD_MAX_H 156
+#define UPD_MAX_H 170
 
 static bool s_ifaceOpen = true;
 static bool s_updOpen = false;
@@ -2167,7 +2407,7 @@ static void layout_settings_dialog(HWND hwnd) {
         show_in_clip(s_sc.lblVerInfo, pad + 10, updStart + 40, cw - 20, 18, updBottom);
         show_in_clip(s_sc.btnUpdCheck, pad + 10, updStart + 66, 195, 28, updBottom);
         show_in_clip(s_sc.btnUpdApply, pad + 215, updStart + 66, cw - 225, 28, updBottom);
-        show_in_clip(s_sc.lblUpdStatus, pad + 10, updStart + 102, cw - 20, 38, updBottom);
+        show_in_clip(s_sc.lblUpdStatus, pad + 10, updStart + 102, cw - 20, 52, updBottom);
     } else {
         ShowWindow(s_sc.chkAutoUpd, SW_HIDE);
         ShowWindow(s_sc.lblVerInfo, SW_HIDE);
@@ -2291,7 +2531,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 ? g_startupUpdateBanner
                 : L"Натисніть кнопку вище, щоб перевірити наявність нової версії.";
             s_sc.lblUpdStatus = CreateWindowExW(0, L"STATIC", initStatus,
-                WS_CHILD, 0, 0, 380, 38, hwnd, (HMENU)IDC_UPD_STATUS, hInst, NULL);
+                WS_CHILD, 0, 0, 380, 52, hwnd, (HMENU)IDC_UPD_STATUS, hInst, NULL);
             SendMessageW(s_sc.lblUpdStatus, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
 
             s_sc.btnOk = CreateWindowExW(0, L"BUTTON", L"Готово",

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -71,6 +71,13 @@ export function SettingsModal({
   const [releaseInfo, setReleaseInfo] = useState<GithubReleaseInfo | null>(initialReleaseInfo);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
+  const manualCheckedRef = useRef(false);
+
+  useEffect(() => {
+    if (initialReleaseInfo && !manualCheckedRef.current) {
+      setReleaseInfo(initialReleaseInfo);
+    }
+  }, [initialReleaseInfo]);
 
   if (!isOpen) return null;
 
@@ -93,6 +100,7 @@ export function SettingsModal({
   };
 
   const handleCheckUpdates = async () => {
+    manualCheckedRef.current = true;
     setChecking(true);
     setErrorMsg(null);
     const res = await checkOfficialGithubRelease();
@@ -103,6 +111,14 @@ export function SettingsModal({
       setErrorMsg(res.errorMsg || 'Не вдалося перевірити оновлення.');
     }
     setChecking(false);
+  };
+
+  const handleToggleUpdateSection = () => {
+    const nextOpen = !updateOpen;
+    setUpdateOpen(nextOpen);
+    if (nextOpen && !releaseInfo && !checking) {
+      void handleCheckUpdates();
+    }
   };
 
   const handleApplyUpdate = async () => {
@@ -409,7 +425,7 @@ export function SettingsModal({
           <div className="bg-[var(--fc-well)] border border-[var(--fc-border)] rounded-lg overflow-hidden">
             <button
               type="button"
-              onClick={() => setUpdateOpen((prev) => !prev)}
+              onClick={handleToggleUpdateSection}
               aria-expanded={updateOpen}
               className="w-full px-4 py-3 bg-[var(--fc-shell)] hover:bg-[var(--fc-surface)] flex items-center justify-between gap-3 text-left transition-colors"
             >
@@ -563,6 +579,20 @@ export function SettingsModal({
                       <p className="text-xs text-[var(--fc-muted)] whitespace-pre-line leading-relaxed max-h-28 overflow-y-auto">
                         {releaseInfo.notes}
                       </p>
+
+                      {releaseInfo.warningMsg && (
+                        <div
+                          style={{
+                            backgroundColor: 'var(--fc-status-err-bg)',
+                            borderColor: 'var(--fc-status-err-border)',
+                            color: 'var(--fc-status-err-text)',
+                          }}
+                          className="p-2.5 rounded border text-[11px] flex items-start gap-2"
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" aria-hidden="true" />
+                          <span>{releaseInfo.warningMsg}</span>
+                        </div>
+                      )}
 
                       <button
                         type="button"

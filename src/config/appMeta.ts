@@ -1,10 +1,11 @@
-export const APP_VERSION = '1.0.9';
-export const APP_LAST_UPDATED = '05.12.2026, 01:49';
+export const APP_VERSION = '1.0.10';
+export const APP_LAST_UPDATED = '05.12.2026, 02:04';
 export const APP_DEVELOPER = 'Developed by Artem Leonidovych';
 export const OFFICIAL_GITHUB_REPO = 'ArtemLeonidovych/FolderCreator';
 export const OFFICIAL_GITHUB_REPOS = [
   'ArtemLeonidovych/FolderCreator',
   'ArtemNaherniuk/FolderCreator',
+  'Artem-Naherniuk/FolderCreator',
 ] as const;
 
 export const APP_LOGO_PATH = '/assets/aistudio/FolderCreator_logo_transparent_70d389ec.png';

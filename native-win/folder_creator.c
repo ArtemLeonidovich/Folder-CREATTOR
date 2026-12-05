@@ -19,8 +19,8 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION             L"1.0.6"
-#define APP_LAST_UPDATED        L"05.12.2026, 01:24"
+#define APP_VERSION             L"1.0.7"
+#define APP_LAST_UPDATED        L"05.12.2026, 01:31"
 #define APP_DEVELOPER           L"Developed by Artem Leonidovych"
 #define OFFICIAL_GH_REPO        L"ArtemLeonidovych/FolderCreator"
 #define WM_APP_UPD_DONE         (WM_APP + 1)
@@ -51,6 +51,12 @@ static bool g_autoUpdate = true;
 static wchar_t g_iniPath[MAX_PATH] = L"";
 static HBITMAP g_bmpLogoSm = NULL;
 static HBITMAP g_bmpLogoCard = NULL;
+
+#define IDT_BRAND_HOLD 10
+#define IDT_BRAND_ANIM 11
+static int g_brandIdx = 0;      // 0 = FOLDERCREATOR, 1 = ПАПКОСТВОРЮВАЧ
+static int g_brandAlpha = 255;  // 0..255
+static int g_brandPhase = 0;    // 0 = idle, 1 = fading out, 2 = fading in
 
 // Control IDs
 enum {
@@ -2625,9 +2631,39 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             GetClientRect(hwnd, &rc);
             layout_controls(rc.right - rc.left, rc.bottom - rc.top);
 
+            SetTimer(hwnd, IDT_BRAND_HOLD, 3000, NULL);
+
             if (g_autoUpdate) {
                 HANDLE hTh = CreateThread(NULL, 0, startup_update_thread, hwnd, 0, NULL);
                 if (hTh) CloseHandle(hTh);
+            }
+            return 0;
+        }
+
+        case WM_TIMER: {
+            if (wParam == IDT_BRAND_HOLD) {
+                g_brandPhase = 1;
+                g_brandAlpha = 255;
+                SetTimer(hwnd, IDT_BRAND_ANIM, 16, NULL);
+            } else if (wParam == IDT_BRAND_ANIM) {
+                if (g_brandPhase == 1) {
+                    g_brandAlpha -= 20;
+                    if (g_brandAlpha <= 0) {
+                        g_brandAlpha = 0;
+                        g_brandIdx = 1 - g_brandIdx;
+                        g_brandPhase = 2;
+                    }
+                } else if (g_brandPhase == 2) {
+                    g_brandAlpha += 20;
+                    if (g_brandAlpha >= 255) {
+                        g_brandAlpha = 255;
+                        g_brandPhase = 0;
+                        KillTimer(hwnd, IDT_BRAND_ANIM);
+                    }
+                }
+                int textStartX = g_bmpLogoSm ? (sc(14) + sc(LOGO_SM_W) + sc(14)) : sc(16);
+                RECT rB = { textStartX, sc(8), textStartX + sc(320), sc(68) - sc(8) };
+                InvalidateRect(hwnd, &rB, FALSE);
             }
             return 0;
         }
@@ -2678,12 +2714,38 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 textStartX = logoX + lw + sc(14);
             }
 
-            SetBkMode(hdc, TRANSPARENT);
-            HFONT oldF = (HFONT)SelectObject(hdc, g_fontTitle);
-            SetTextColor(hdc, g_colText);
-            RECT rBrand = {textStartX, sc(12), textStartX + sc(220), headerH - sc(12)};
-            DrawTextW(hdc, L"FOLDERCREATOR", -1, &rBrand, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            SelectObject(hdc, oldF);
+            RECT rBrand = { textStartX, sc(8), textStartX + sc(320), headerH - sc(8) };
+            int bw = rBrand.right - rBrand.left;
+            int bh = rBrand.bottom - rBrand.top;
+            if (bw > 0 && bh > 0) {
+                HDC memDc = CreateCompatibleDC(hdc);
+                HBITMAP memBmp = CreateCompatibleBitmap(hdc, bw, bh);
+                HBITMAP oldBmp = (HBITMAP)SelectObject(memDc, memBmp);
+
+                RECT memRc = { 0, 0, bw, bh };
+                FillRect(memDc, &memRc, g_brShell);
+
+                int cr = GetRValue(g_colShell) + ((GetRValue(g_colText) - GetRValue(g_colShell)) * g_brandAlpha) / 255;
+                int cg = GetGValue(g_colShell) + ((GetGValue(g_colText) - GetGValue(g_colShell)) * g_brandAlpha) / 255;
+                int cb = GetBValue(g_colShell) + ((GetBValue(g_colText) - GetBValue(g_colShell)) * g_brandAlpha) / 255;
+
+                int yShift = 0;
+                if (g_brandPhase == 1) yShift = -((255 - g_brandAlpha) * sc(5)) / 255;
+                else if (g_brandPhase == 2) yShift = ((255 - g_brandAlpha) * sc(5)) / 255;
+
+                SetBkMode(memDc, TRANSPARENT);
+                HFONT oldF = (HFONT)SelectObject(memDc, g_fontTitle);
+                SetTextColor(memDc, RGB(cr, cg, cb));
+                RECT txtRc = { 0, yShift, bw, bh + yShift };
+                DrawTextW(memDc, g_brandIdx == 0 ? L"FOLDERCREATOR" : L"ПАПКОСТВОРЮВАЧ",
+                          -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                SelectObject(memDc, oldF);
+
+                BitBlt(hdc, rBrand.left, rBrand.top, bw, bh, memDc, 0, 0, SRCCOPY);
+                SelectObject(memDc, oldBmp);
+                DeleteObject(memBmp);
+                DeleteDC(memDc);
+            }
 
             int margin = sc(12), gap = sc(12);
             int leftW = (int)(W * 0.40);
@@ -2879,6 +2941,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
 
         case WM_DESTROY: {
+            KillTimer(hwnd, IDT_BRAND_HOLD);
+            KillTimer(hwnd, IDT_BRAND_ANIM);
             free_rows();
             clear_manual_state();
             if (g_bmpLogoSm) DeleteObject(g_bmpLogoSm);

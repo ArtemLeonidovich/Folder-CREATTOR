@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, Settings } from 'lucide-react';
 import { APP_LOGO_PATH } from '../config/appMeta';
 
@@ -27,6 +27,14 @@ export function TopBar({
   onOpenSettings,
 }: TopBarProps) {
   const [logoFailed, setLogoFailed] = useState(false);
+  const [showUkrainianTitle, setShowUkrainianTitle] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setShowUkrainianTitle((prev) => !prev);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   return (
     <header
@@ -36,25 +44,37 @@ export function TopBar({
       }}
       className="h-[68px] shrink-0 border-b px-4 lg:px-6 flex items-center justify-between gap-6"
     >
-      {/* Zone 1: Transparent Brand Logo directly on interface background */}
+      {/* Zone 1: Transparent Brand Logo + smooth 3s alternating title */}
       <button
         type="button"
         onClick={() => onSelectView('mass')}
         className="flex items-center hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#66C0F4] rounded"
       >
-        {!logoFailed ? (
+        {!logoFailed && (
           <img
             src={APP_LOGO_PATH}
             alt="FolderCreator"
             referrerPolicy="no-referrer"
             onError={() => setLogoFailed(true)}
-            className="h-[58px] w-auto object-contain select-none"
+            className="h-[58px] w-auto object-contain select-none shrink-0"
           />
-        ) : (
-          <span className="font-display text-lg font-bold tracking-tight text-[#F3F4F6]">
-            FolderCreator
-          </span>
         )}
+        <span className={`${logoFailed ? 'inline-grid' : 'hidden md:inline-grid ml-3'} grid-cols-1 grid-rows-1 items-center text-left`}>
+          <span
+            className={`col-start-1 row-start-1 font-display text-base font-bold tracking-wider text-[#F3F4F6] transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+              showUkrainianTitle ? 'opacity-0 -translate-y-1.5 pointer-events-none' : 'opacity-100 translate-y-0'
+            }`}
+          >
+            FOLDERCREATOR
+          </span>
+          <span
+            className={`col-start-1 row-start-1 font-display text-base font-bold tracking-wider text-[#F3F4F6] transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+              showUkrainianTitle ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1.5 pointer-events-none'
+            }`}
+          >
+            ПАПКОСТВОРЮВАЧ
+          </span>
+        </span>
       </button>
 
       {/* Zone 2: Clean Workspace Navigation */}

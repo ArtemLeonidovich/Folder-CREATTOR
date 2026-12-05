@@ -1,0 +1,55 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Steam Client Palette Tokens */
+    --steam-shell: #171A21;
+    --steam-canvas: #1B2838;
+    --steam-panel: #16202D;
+    --steam-surface: #202F42;
+    --steam-well: #0E141B;
+    --steam-border: #2A475E;
+    --steam-cyan: #66C0F4;
+    --steam-blue: #1A9FFF;
+    --steam-green: #5BA32B;
+    --steam-green-hover: #6CBE35;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--steam-canvas);
+    color: #E5E7EB;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0E141B;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2A475E;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3D6585;
+}

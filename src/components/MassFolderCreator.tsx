@@ -1,0 +1,1181 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Eraser,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  HardDrive,
+  Info,
+  ListFilter,
+  Plus,
+  RotateCcw,
+  Search,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import { downloadDirectPortableExe } from '../utils/portableExeBuilder';
+import {
+  CreateMethod,
+  InputDelimiterMode,
+  NumberingConfig,
+  NumberingMode,
+  NumberingPosition,
+  WordNumberingStyle,
+  applyNumberingToFolder,
+  buildFullWindowsBasePath,
+  createFoldersOnLocalHandle,
+  downloadFoldersZip,
+  formatTokenForIndex,
+  generateOneLineCmd,
+  generateWindowsBatScript,
+  generateWindowsPs1Script,
+  hasInvalidWindowsChars,
+  joinWindowsPath,
+  parseFolderList,
+  sanitizeWindowsPath,
+  triggerTextDownload,
+} from '../utils/windowsFolderOps';
+
+const COMMON_DRIVES = ['C', 'D', 'E', 'F', 'G', 'H'];
+
+const SAMPLE_LIST_TEXT = `Документи
+Фото_зйомка
+Відео_оригінали
+Монтаж
+Графіка_і_титри
+Аудіо_доріжки
+Фінальний_рендер
+Резервні_копії`;
+
+const SAMPLE_COMMA_TEXT =
+  'Бриф, Дослідження, Концепти, Макет_Головної, Типографіка, Брендбук, Файли_для_друку, Веб_експорт';
+
+interface MassFolderCreatorProps {
+  onNotify: (msg: string) => void;
+  onSyncExternalFolders?: (drive: string, subPath: string, folderNames: string[]) => void;
+}
+
+interface EditableRow {
+  key: string;
+  rawName: string;
+  autoName: string;
+}
+
+export function MassFolderCreator({
+  onNotify,
+  onSyncExternalFolders,
+}: MassFolderCreatorProps) {
+  // Left Panel State
+  const [rawInput, setRawInput] = useState<string>(SAMPLE_LIST_TEXT);
+  const [delimiterMode, setDelimiterMode] = useState<InputDelimiterMode>('auto');
+  const [numbering, setNumbering] = useState<NumberingConfig>({
+    mode: 'number',
+    startNumber: 1,
+    step: 1,
+    padDigits: 2,
+    wordStyle: 'word_plus_num',
+    wordText: 'Етап',
+    wordStep: 1,
+    position: 'prefix',
+    separator: '_',
+  });
+
+  // Right Panel State: Drive & Path
+  const [driveLetter, setDriveLetter] = useState<string>('D');
+  const [subPath, setSubPath] = useState<string>('Projects\\2026');
+  const [localDirHandle, setLocalDirHandle] = useState<FileSystemDirectoryHandle | null>(null);
+
+  // Preview Edits & Manual Additions
+  const [manualEdits, setManualEdits] = useState<Record<number, string>>({});
+  const [removedIndices, setRemovedIndices] = useState<Record<number, boolean>>({});
+  const [extraFolders, setExtraFolders] = useState<{ id: string; name: string }[]>([]);
+  const [previewSearch, setPreviewSearch] = useState<string>('');
+
+  // Create Method & Script Preview
+  const [createMethod, setCreateMethod] = useState<CreateMethod>('bat');
+  const [showScriptPreview, setShowScriptPreview] = useState<boolean>(false);
+  const [copiedCmd, setCopiedCmd] = useState<boolean>(false);
+  const [isCreating, setIsCreating] = useState<boolean>(false);
+  const [actionResult, setActionResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  const parsedNames = useMemo(
+    () => parseFolderList(rawInput, delimiterMode),
+    [rawInput, delimiterMode]
+  );
+
+  // Compute preview items from parsed names + numbering + manual overrides
+  const previewRows = useMemo(() => {
+    const baseItems: (EditableRow & { index: number; isExtra: boolean; finalName: string })[] = [];
+    let visibleSequence = 0;
+
+    parsedNames.forEach((raw, idx) => {
+      if (removedIndices[idx]) return;
+      const autoName = applyNumberingToFolder(raw, visibleSequence, numbering);
+      const custom = manualEdits[idx];
+      const finalName = custom !== undefined ? custom : autoName;
+      baseItems.push({
+        key: `parsed-${idx}`,
+        index: idx,
+        rawName: raw,
+        autoName,
+        finalName,
+        isExtra: false,
+      });
+      visibleSequence += 1;
+    });
+
+    extraFolders.forEach((extra, eIdx) => {
+      baseItems.push({
+        key: extra.id,
+        index: parsedNames.length + eIdx,
+        rawName: extra.name,
+        autoName: extra.name,
+        finalName: extra.name,
+        isExtra: true,
+      });
+    });
+
+    return baseItems;
+  }, [parsedNames, removedIndices, numbering, manualEdits, extraFolders]);
+
+  const activeFolderNames = useMemo(
+    () =>
+      previewRows
+        .map((r) => r.finalName.trim())
+        .filter((name) => name.length > 0),
+    [previewRows]
+  );
+
+  // Sync resolved folder list up to parent for TopBar ZIP button
+  useEffect(() => {
+    onSyncExternalFolders?.(driveLetter, subPath, activeFolderNames);
+  }, [driveLetter, subPath, activeFolderNames, onSyncExternalFolders]);
+
+  const filteredPreviewRows = useMemo(() => {
+    const q = previewSearch.trim().toLowerCase();
+    if (!q) return previewRows;
+    return previewRows.filter((r) => r.finalName.toLowerCase().includes(q));
+  }, [previewRows, previewSearch]);
+
+  const fullBasePath = useMemo(
+    () => buildFullWindowsBasePath(driveLetter, subPath),
+    [driveLetter, subPath]
+  );
+
+  const exampleTokenPreview = useMemo(() => {
+    if (numbering.mode === 'none') return 'Назва_папки';
+    const first = applyNumberingToFolder('Назва_папки', 0, numbering);
+    const second = applyNumberingToFolder('Назва_папки', 1, numbering);
+    return `${first}  ·  ${second}`;
+  }, [numbering]);
+
+  const hasManualEdits =
+    Object.keys(manualEdits).length > 0 ||
+    Object.keys(removedIndices).length > 0 ||
+    extraFolders.length > 0;
+
+  const handleDeduplicate = () => {
+    const seen = new Set<string>();
+    const unique = parsedNames.filter((item) => {
+      const key = item.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    setRawInput(unique.join('\n'));
+    setManualEdits({});
+    setRemovedIndices({});
+    onNotify(`Залишено ${unique.length} унікальних назв`);
+  };
+
+  const handleResetManualEdits = () => {
+    setManualEdits({});
+    setRemovedIndices({});
+    setExtraFolders([]);
+    onNotify('Ручні зміни у попередньому перегляді скинуто');
+  };
+
+  const handleAddManualFolder = () => {
+    const idx = previewRows.length + 1;
+    setExtraFolders((prev) => [
+      ...prev,
+      {
+        id: `extra-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `Нова_папка_${String(idx).padStart(2, '0')}`,
+      },
+    ]);
+  };
+
+  const handleRowNameChange = (
+    row: { key: string; index: number; isExtra: boolean },
+    nextValue: string
+  ) => {
+    if (row.isExtra) {
+      setExtraFolders((prev) =>
+        prev.map((item) => (item.id === row.key ? { ...item, name: nextValue } : item))
+      );
+    } else {
+      setManualEdits((prev) => ({ ...prev, [row.index]: nextValue }));
+    }
+  };
+
+  const handleRowRemove = (row: { key: string; index: number; isExtra: boolean }) => {
+    if (row.isExtra) {
+      setExtraFolders((prev) => prev.filter((item) => item.id !== row.key));
+    } else {
+      setRemovedIndices((prev) => ({ ...prev, [row.index]: true }));
+    }
+  };
+
+  const handlePickDirectory = async () => {
+    if (typeof window === 'undefined' || !('showDirectoryPicker' in window)) {
+      setActionResult({
+        ok: false,
+        message:
+          'Прямий вибір диска доступний у Chrome / Edge поза вбудованими фреймами. Використовуйте створення через Windows .BAT або .ZIP.',
+      });
+      return;
+    }
+    try {
+      const picker = (
+        window as unknown as {
+          showDirectoryPicker: (opts?: { mode?: string }) => Promise<FileSystemDirectoryHandle>;
+        }
+      ).showDirectoryPicker;
+      const handle = await picker({ mode: 'readwrite' });
+      setLocalDirHandle(handle);
+      setCreateMethod('disk');
+      setActionResult({
+        ok: true,
+        message: `Підключено локальну теку "${handle.name}". Натисніть «Створити», щоб записати папки прямо туди.`,
+      });
+    } catch (err) {
+      const domErr = err as DOMException;
+      if (domErr?.name === 'SecurityError') {
+        setActionResult({
+          ok: false,
+          message:
+            'Вбудоване вікно перегляду блокує вікно вибору диска. Оберіть метод «Windows .BAT» — скрипт створить папки саме на обраному диску.',
+        });
+      } else if (domErr?.name !== 'AbortError') {
+        setActionResult({
+          ok: false,
+          message: domErr?.message || 'Не вдалося відкрити вибір теки.',
+        });
+      }
+    }
+  };
+
+  const generatedScript = useMemo(() => {
+    if (createMethod === 'ps1') {
+      return generateWindowsPs1Script(driveLetter, subPath, activeFolderNames);
+    }
+    return generateWindowsBatScript(driveLetter, subPath, activeFolderNames);
+  }, [createMethod, driveLetter, subPath, activeFolderNames]);
+
+  const handleCopyOneLine = async () => {
+    const cmd = generateOneLineCmd(driveLetter, subPath, activeFolderNames);
+    if (!cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleExecuteCreate = async () => {
+    if (activeFolderNames.length === 0) {
+      setActionResult({
+        ok: false,
+        message: 'Додайте хоча б одну назву папки у список зліва перед створенням.',
+      });
+      return;
+    }
+
+    setIsCreating(true);
+    setActionResult(null);
+
+    try {
+      if (createMethod === 'disk') {
+        const { outcome, handle } = await createFoldersOnLocalHandle(
+          activeFolderNames,
+          localDirHandle
+        );
+        if (handle) setLocalDirHandle(handle);
+        setActionResult({ ok: outcome.ok, message: outcome.message });
+        if (outcome.ok) onNotify(outcome.message);
+      } else if (createMethod === 'bat') {
+        const bat = generateWindowsBatScript(driveLetter, subPath, activeFolderNames);
+        triggerTextDownload(`create-folders-${driveLetter.toUpperCase()}.bat`, bat, false);
+        const msg = `Завантажено Windows-скрипт для диска ${fullBasePath} (${activeFolderNames.length} папок). Запустіть файл подвійним кліком.`;
+        setActionResult({ ok: true, message: msg });
+        onNotify(msg);
+      } else if (createMethod === 'ps1') {
+        const ps1 = generateWindowsPs1Script(driveLetter, subPath, activeFolderNames);
+        triggerTextDownload(`create-folders-${driveLetter.toUpperCase()}.ps1`, ps1, true);
+        const msg = `Завантажено PowerShell-скрипт для ${fullBasePath} (${activeFolderNames.length} папок).`;
+        setActionResult({ ok: true, message: msg });
+        onNotify(msg);
+      } else {
+        const count = await downloadFoldersZip(driveLetter, subPath, activeFolderNames);
+        const msg = `Завантажено ZIP-архів із ${count} папками.`;
+        setActionResult({ ok: true, message: msg });
+        onNotify(msg);
+      }
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  const invalidCount = useMemo(
+    () => activeFolderNames.filter((n) => hasInvalidWindowsChars(n)).length,
+    [activeFolderNames]
+  );
+
+  return (
+    <main className="flex-1 min-h-0 overflow-y-auto bg-[#1B2838]">
+      <div className="max-w-[1440px] mx-auto px-4 lg:px-6 py-5 space-y-5">
+        {/* Main 2-Column Steam Workbench */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+          {/* LEFT PANEL: Input List / Comma-Separated + Numbering */}
+          <section className="lg:col-span-5 flex flex-col bg-[#16202D] border border-[#2A475E] rounded-lg overflow-hidden">
+            {/* Panel Header */}
+            <div className="px-4 py-3 bg-[#1B2838]/70 border-b border-[#2A475E] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h1 className="font-display text-sm font-semibold text-[#F3F4F6]">
+                  1. Вхідний список папок
+                </h1>
+                <p className="text-xs text-[#8F98A0]">
+                  Вставте назви стовпцем або через кому
+                </p>
+              </div>
+
+              {/* Delimiter Segmented Control */}
+              <div
+                role="group"
+                aria-label="Режим розбиття тексту"
+                className="flex items-center p-0.5 bg-[#0E141B] border border-[#2A475E] rounded"
+              >
+                {(
+                  [
+                    { id: 'auto', label: 'Авто' },
+                    { id: 'lines', label: 'Список' },
+                    { id: 'comma', label: 'Через кому' },
+                  ] as { id: InputDelimiterMode; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDelimiterMode(opt.id)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 ${
+                      delimiterMode === opt.id
+                        ? 'bg-[#2A475E] text-[#66C0F4]'
+                        : 'text-[#8F98A0] hover:text-[#F3F4F6]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Textarea Well */}
+            <div className="p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[#ACB2B8] tabular-nums">
+                  Розпізнано елементів: <strong className="text-[#66C0F4]">{parsedNames.length}</strong>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRawInput(SAMPLE_LIST_TEXT);
+                      setDelimiterMode('auto');
+                      setManualEdits({});
+                      setRemovedIndices({});
+                    }}
+                    className="px-2 py-1 text-xs text-[#66C0F4] hover:bg-[#2A475E]/60 rounded transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Приклад списком
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRawInput(SAMPLE_COMMA_TEXT);
+                      setDelimiterMode('auto');
+                      setManualEdits({});
+                      setRemovedIndices({});
+                    }}
+                    className="px-2 py-1 text-xs text-[#66C0F4] hover:bg-[#2A475E]/60 rounded transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Через кому
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeduplicate}
+                    title="Видалити дублікати"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-xs text-[#ACB2B8] hover:text-[#F3F4F6] hover:bg-[#2A475E]/50 rounded transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <ListFilter className="w-3 h-3" aria-hidden="true" />
+                    <span>Дублікати</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRawInput('');
+                      setManualEdits({});
+                      setRemovedIndices({});
+                    }}
+                    title="Очистити поле"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-xs text-[#ACB2B8] hover:text-red-400 hover:bg-[#2A475E]/50 rounded transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Eraser className="w-3 h-3" aria-hidden="true" />
+                    <span>Очистити</span>
+                  </button>
+                </div>
+              </div>
+
+              <textarea
+                value={rawInput}
+                onChange={(e) => {
+                  setRawInput(e.target.value);
+                  setManualEdits({});
+                  setRemovedIndices({});
+                }}
+                rows={9}
+                aria-label="Список назв папок"
+                placeholder={`Вставте назви папок:\nДокументи\nФотографії\nВідео\n\nабо через кому:\nПапка1, Папка2, Папка3`}
+                className="w-full p-3.5 text-sm font-mono leading-relaxed bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] placeholder:text-[#5B6B7C] focus:outline-none resize-y min-h-[190px]"
+              />
+              <p className="text-xs text-[#8F98A0]">
+                Підтримуються підпапки через скісну риску, наприклад: <code className="font-mono text-[#66C0F4]">Проєкт/Макет</code>
+              </p>
+            </div>
+
+            {/* Numbering Configuration Section */}
+            <div className="p-4 border-t border-[#2A475E] bg-[#141D29] space-y-4 flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-semibold text-[#F3F4F6]">
+                  2. Нумерація та крок
+                </h2>
+                <span className="text-xs font-mono text-[#66C0F4] truncate max-w-[230px]">
+                  {exampleTokenPreview}
+                </span>
+              </div>
+
+              {/* Numbering Mode Switcher */}
+              <div className="grid grid-cols-3 gap-1 p-1 bg-[#0E141B] border border-[#2A475E] rounded">
+                {(
+                  [
+                    { id: 'none', label: 'Без нумерації' },
+                    { id: 'number', label: 'Число (крок)' },
+                    { id: 'word', label: 'Слово / літери' },
+                  ] as { id: NumberingMode; label: string }[]
+                ).map((modeOpt) => (
+                  <button
+                    key={modeOpt.id}
+                    type="button"
+                    onClick={() => setNumbering((prev) => ({ ...prev, mode: modeOpt.id }))}
+                    className={`px-2 py-1.5 text-xs font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 ${
+                      numbering.mode === modeOpt.id
+                        ? 'bg-[#1A9FFF] text-white'
+                        : 'text-[#ACB2B8] hover:text-[#F3F4F6]'
+                    }`}
+                  >
+                    {modeOpt.label}
+                  </button>
+                ))}
+              </div>
+
+              {numbering.mode === 'number' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor="num-start"
+                        className="block text-xs text-[#ACB2B8] mb-1"
+                      >
+                        Початок
+                      </label>
+                      <input
+                        id="num-start"
+                        type="number"
+                        value={numbering.startNumber}
+                        onChange={(e) =>
+                          setNumbering((p) => ({
+                            ...p,
+                            startNumber: Number(e.target.value) || 0,
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="num-step"
+                        className="block text-xs text-[#ACB2B8] mb-1"
+                      >
+                        Крок числа
+                      </label>
+                      <input
+                        id="num-step"
+                        type="number"
+                        min={1}
+                        value={numbering.step}
+                        onChange={(e) =>
+                          setNumbering((p) => ({
+                            ...p,
+                            step: Math.max(1, Number(e.target.value) || 1),
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="num-digits"
+                        className="block text-xs text-[#ACB2B8] mb-1"
+                      >
+                        Формат цифр
+                      </label>
+                      <select
+                        id="num-digits"
+                        value={numbering.padDigits}
+                        onChange={(e) =>
+                          setNumbering((p) => ({
+                            ...p,
+                            padDigits: Number(e.target.value) as 1 | 2 | 3 | 4,
+                          }))
+                        }
+                        className="w-full px-2 py-1.5 text-sm font-mono bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                      >
+                        <option value={1}>1, 2, 3</option>
+                        <option value={2}>01, 02, 03</option>
+                        <option value={3}>001, 002</option>
+                        <option value={4}>0001, 0002</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Quick Step Presets */}
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs text-[#8F98A0] mr-1">Швидкий крок:</span>
+                    {[1, 2, 5, 10, 100].map((presetStep) => (
+                      <button
+                        key={presetStep}
+                        type="button"
+                        onClick={() => setNumbering((p) => ({ ...p, step: presetStep }))}
+                        className={`px-2 py-0.5 text-xs font-mono tabular-nums rounded border transition-colors ${
+                          numbering.step === presetStep
+                            ? 'bg-[#2A475E] border-[#66C0F4] text-[#66C0F4]'
+                            : 'bg-[#0E141B] border-[#2A475E] text-[#ACB2B8] hover:text-white'
+                        }`}
+                      >
+                        +{presetStep}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {numbering.mode === 'word' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor="word-style"
+                        className="block text-xs text-[#ACB2B8] mb-1"
+                      >
+                        Режим слова / символу
+                      </label>
+                      <select
+                        id="word-style"
+                        value={numbering.wordStyle}
+                        onChange={(e) => {
+                          const style = e.target.value as WordNumberingStyle;
+                          setNumbering((p) => ({
+                            ...p,
+                            wordStyle: style,
+                            wordText:
+                              style === 'word_list' && !p.wordText.includes(',')
+                                ? 'Січень, Лютий, Березень, Квітень, Травень, Червень'
+                                : style === 'word_plus_num' && p.wordText.includes(',')
+                                ? 'Етап'
+                                : p.wordText,
+                          }));
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                      >
+                        <option value="word_plus_num">Слово + число з кроком</option>
+                        <option value="word_list">Перелік слів через кому</option>
+                        <option value="latin_letters">Латинські літери (A, B, C...)</option>
+                        <option value="ukrainian_letters">Українські літери (А, Б, В...)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="word-step"
+                        className="block text-xs text-[#ACB2B8] mb-1"
+                      >
+                        {numbering.wordStyle === 'word_plus_num'
+                          ? 'Крок числа'
+                          : 'Крок слова / літери'}
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          id="word-step"
+                          type="number"
+                          min={1}
+                          value={
+                            numbering.wordStyle === 'word_plus_num'
+                              ? numbering.step
+                              : numbering.wordStep
+                          }
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 1);
+                            setNumbering((p) =>
+                              p.wordStyle === 'word_plus_num'
+                                ? { ...p, step: val }
+                                : { ...p, wordStep: val }
+                            );
+                          }}
+                          className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                        />
+                        {[1, 2, 3].map((s) => {
+                          const current =
+                            numbering.wordStyle === 'word_plus_num'
+                              ? numbering.step
+                              : numbering.wordStep;
+                          return (
+                            <button
+                              key={s}
+                              type="button"
+                              onClick={() =>
+                                setNumbering((p) =>
+                                  p.wordStyle === 'word_plus_num'
+                                    ? { ...p, step: s }
+                                    : { ...p, wordStep: s }
+                                )
+                              }
+                              className={`px-2 py-1.5 text-xs font-mono rounded border transition-colors ${
+                                current === s
+                                  ? 'bg-[#2A475E] border-[#66C0F4] text-[#66C0F4]'
+                                  : 'bg-[#0E141B] border-[#2A475E] text-[#ACB2B8]'
+                              }`}
+                            >
+                              {s}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {(numbering.wordStyle === 'word_plus_num' ||
+                    numbering.wordStyle === 'word_list') && (
+                    <div>
+                      <label
+                        htmlFor="word-text-input"
+                        className="block text-xs text-[#ACB2B8] mb-1"
+                      >
+                        {numbering.wordStyle === 'word_plus_num'
+                          ? 'Слово для нумерації (напр. Етап, Том, Частина)'
+                          : 'Слова через кому (використовуються з обраним кроком)'}
+                      </label>
+                      <input
+                        id="word-text-input"
+                        type="text"
+                        value={numbering.wordText}
+                        onChange={(e) =>
+                          setNumbering((p) => ({ ...p, wordText: e.target.value }))
+                        }
+                        placeholder={
+                          numbering.wordStyle === 'word_plus_num'
+                            ? 'Етап'
+                            : 'Перший, Другий, Третій, Четвертий'
+                        }
+                        className="w-full px-3 py-1.5 text-sm bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {numbering.wordStyle === 'word_plus_num' && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="wpn-start" className="block text-xs text-[#ACB2B8] mb-1">
+                          Початкове число
+                        </label>
+                        <input
+                          id="wpn-start"
+                          type="number"
+                          value={numbering.startNumber}
+                          onChange={(e) =>
+                            setNumbering((p) => ({
+                              ...p,
+                              startNumber: Number(e.target.value) || 0,
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="wpn-pad" className="block text-xs text-[#ACB2B8] mb-1">
+                          Розрядність
+                        </label>
+                        <select
+                          id="wpn-pad"
+                          value={numbering.padDigits}
+                          onChange={(e) =>
+                            setNumbering((p) => ({
+                              ...p,
+                              padDigits: Number(e.target.value) as 1 | 2 | 3 | 4,
+                            }))
+                          }
+                          className="w-full px-2 py-1.5 text-sm font-mono bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                        >
+                          <option value={1}>1, 2, 3</option>
+                          <option value={2}>01, 02, 03</option>
+                          <option value={3}>001, 002</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {numbering.mode !== 'none' && (
+                <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[#2A475E]/60">
+                  <div>
+                    <label htmlFor="num-pos" className="block text-xs text-[#ACB2B8] mb-1">
+                      Позиція
+                    </label>
+                    <select
+                      id="num-pos"
+                      value={numbering.position}
+                      onChange={(e) =>
+                        setNumbering((p) => ({
+                          ...p,
+                          position: e.target.value as NumberingPosition,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                    >
+                      <option value="prefix">На початку (Префікс)</option>
+                      <option value="suffix">В кінці (Суфікс)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="num-sep" className="block text-xs text-[#ACB2B8] mb-1">
+                      Розділювач
+                    </label>
+                    <select
+                      id="num-sep"
+                      value={numbering.separator}
+                      onChange={(e) =>
+                        setNumbering((p) => ({
+                          ...p,
+                          separator: e.target.value as '_' | '-' | ' ' | '. ',
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                    >
+                      <option value="_">_ (підкреслення)</option>
+                      <option value="-">- (дефіс)</option>
+                      <option value=" ">пробіл</option>
+                      <option value=". ">. (крапка з пробілом)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* RIGHT PANEL: Drive Selection + Editable Preview + Create Button */}
+          <section className="lg:col-span-7 flex flex-col bg-[#16202D] border border-[#2A475E] rounded-lg overflow-hidden">
+            {/* Windows Drive & Target Path Header */}
+            <div className="p-4 bg-[#1B2838]/70 border-b border-[#2A475E] space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-[#F3F4F6]">
+                    3. Вибір диска Windows та цільового шляху
+                  </h2>
+                  <p className="text-xs text-[#8F98A0]">
+                    Оберіть локальний диск або підключіть реальну теку на комп&apos;ютері
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handlePickDirectory}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#66C0F4] bg-[#202F42] hover:bg-[#2A475E] border border-[#2A475E] rounded transition-colors whitespace-nowrap shrink-0"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    {localDirHandle ? `Обрано: ${localDirHandle.name}` : 'Обрати папку на диску...'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Drive Letter Grid + Base Subpath */}
+              <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-3 items-end">
+                <div>
+                  <span className="block text-xs text-[#ACB2B8] mb-1.5">Диск Windows</span>
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {COMMON_DRIVES.map((drv) => {
+                      const active = driveLetter.toUpperCase() === drv;
+                      return (
+                        <button
+                          key={drv}
+                          type="button"
+                          onClick={() => setDriveLetter(drv)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-mono font-semibold rounded border transition-colors whitespace-nowrap shrink-0 ${
+                            active
+                              ? 'bg-[#1A9FFF] border-[#66C0F4] text-white'
+                              : 'bg-[#0E141B] border-[#2A475E] text-[#ACB2B8] hover:text-white hover:border-[#66C0F4]/60'
+                          }`}
+                        >
+                          <HardDrive className="w-3 h-3" aria-hidden="true" />
+                          <span>{drv}:\</span>
+                        </button>
+                      );
+                    })}
+                    <input
+                      type="text"
+                      maxLength={1}
+                      value={driveLetter}
+                      onChange={(e) =>
+                        setDriveLetter(e.target.value.toUpperCase().replace(/[^A-Z]/g, '') || 'D')
+                      }
+                      aria-label="Власна літера диска"
+                      title="Власна літера диска (A-Z)"
+                      className="w-10 py-1.5 text-center text-xs font-mono font-semibold uppercase bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#66C0F4] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="win-subpath"
+                    className="block text-xs text-[#ACB2B8] mb-1.5"
+                  >
+                    Тека призначення на диску (необов&apos;язково)
+                  </label>
+                  <input
+                    id="win-subpath"
+                    type="text"
+                    value={subPath}
+                    onChange={(e) => setSubPath(e.target.value)}
+                    placeholder="Напр.: Projects\2026 або Work\Clients"
+                    className="w-full px-3 py-1.5 text-sm font-mono bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] placeholder:text-[#5B6B7C] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="px-3 py-2 bg-[#0E141B] border border-[#2A475E]/80 rounded flex items-center justify-between gap-2 text-xs">
+                <span className="text-[#8F98A0] shrink-0">Цільовий шлях:</span>
+                <code className="font-mono text-[#66C0F4] truncate">
+                  {localDirHandle ? `[Локальна тека] ${localDirHandle.name}\\` : `${fullBasePath}\\`}
+                </code>
+              </div>
+            </div>
+
+            {/* Editable Preview Header */}
+            <div className="px-4 py-2.5 border-b border-[#2A475E] bg-[#141D29] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-[#ACB2B8] tabular-nums">
+                <span className="font-semibold text-[#F3F4F6]">Попередній перегляд</span>
+                <span aria-hidden="true">·</span>
+                <span>{activeFolderNames.length} папок</span>
+                {invalidCount > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-amber-400 inline-flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                      {invalidCount} назв містять спецсимволи Windows (будуть очищені)
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative">
+                  <Search
+                    className="w-3.5 h-3.5 text-[#8F98A0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={previewSearch}
+                    onChange={(e) => setPreviewSearch(e.target.value)}
+                    placeholder="Пошук у перегляді..."
+                    aria-label="Пошук у попередньому перегляді"
+                    className="w-36 sm:w-44 pl-8 pr-2.5 py-1 text-xs bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] placeholder:text-[#5B6B7C] focus:outline-none"
+                  />
+                </div>
+
+                {hasManualEdits && (
+                  <button
+                    type="button"
+                    onClick={handleResetManualEdits}
+                    title="Скинути ручні редагування назв"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#ACB2B8] hover:text-white bg-[#202F42] hover:bg-[#2A475E] rounded transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    <span>Скинути</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleAddManualFolder}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#66C0F4] bg-[#202F42] hover:bg-[#2A475E] rounded transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Додати</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Editable Folder Preview List */}
+            <div className="flex-1 overflow-y-auto max-h-[360px] min-h-[240px] bg-[#0E141B]/70 divide-y divide-[#2A475E]/40">
+              {filteredPreviewRows.length === 0 ? (
+                <div className="p-10 text-center space-y-2">
+                  <p className="text-sm text-[#ACB2B8]">
+                    {previewRows.length === 0
+                      ? 'Немає папок для створення. Вставте назви у поле зліва.'
+                      : 'Жодна папка не відповідає пошуковому запиту.'}
+                  </p>
+                </div>
+              ) : (
+                filteredPreviewRows.map((row, displayIdx) => {
+                  const isModified = !row.isExtra && manualEdits[row.index] !== undefined;
+                  const cleanPreviewPath = joinWindowsPath(fullBasePath, row.finalName || 'Нова_папка');
+                  const hasBadChars = hasInvalidWindowsChars(row.finalName);
+                  const stepToken =
+                    numbering.mode !== 'none' && !row.isExtra
+                      ? formatTokenForIndex(displayIdx, numbering)
+                      : String(displayIdx + 1).padStart(2, '0');
+
+                  return (
+                    <div
+                      key={row.key}
+                      className="group px-3.5 py-2 flex items-center gap-2.5 hover:bg-[#202F42]/60 transition-colors"
+                    >
+                      <span className="w-8 text-right text-[11px] font-mono tabular-nums text-[#8F98A0] shrink-0">
+                        {stepToken}
+                      </span>
+
+                      <Folder
+                        className={`w-4 h-4 shrink-0 ${
+                          hasBadChars ? 'text-amber-400' : 'text-[#66C0F4]'
+                        }`}
+                        aria-hidden="true"
+                      />
+
+                      <div className="flex-1 min-w-0">
+                        <input
+                          type="text"
+                          value={row.finalName}
+                          onChange={(e) => handleRowNameChange(row, e.target.value)}
+                          aria-label={`Редагувати назву папки ${displayIdx + 1}`}
+                          className="w-full px-2 py-1 text-sm font-mono bg-transparent hover:bg-[#0E141B] focus:bg-[#0E141B] border border-transparent hover:border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none transition-colors"
+                        />
+                        <div className="px-2 text-[11px] font-mono text-[#8F98A0] truncate">
+                          {cleanPreviewPath}
+                          {hasBadChars && (
+                            <span className="text-amber-400 ml-2">
+                              → {sanitizeWindowsPath(row.finalName)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isModified && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setManualEdits((prev) => {
+                                const copy = { ...prev };
+                                delete copy[row.index];
+                                return copy;
+                              })
+                            }
+                            title="Повернути автоматичну назву"
+                            className="p-1.5 text-[#66C0F4] hover:bg-[#2A475E] rounded transition-colors"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRowRemove(row)}
+                          title="Вилучити папку зі списку"
+                          aria-label={`Вилучити ${row.finalName}`}
+                          className="p-1.5 text-[#8F98A0] hover:text-red-400 hover:bg-[#2A475E]/60 rounded transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Bottom Action Bar with Steam Green "Створити" Button */}
+            <div className="p-4 border-t border-[#2A475E] bg-[#171A21] space-y-3">
+              {/* Method selector + Primary Create CTA */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 flex-1 min-w-0">
+                  <label
+                    htmlFor="create-method-select"
+                    className="block text-xs text-[#ACB2B8]"
+                  >
+                    Спосіб створення масиву папок
+                  </label>
+                  <select
+                    id="create-method-select"
+                    value={createMethod}
+                    onChange={(e) => setCreateMethod(e.target.value as CreateMethod)}
+                    className="w-full sm:max-w-xs px-3 py-2 text-xs font-medium bg-[#0E141B] border border-[#2A475E] focus:border-[#66C0F4] rounded text-[#F3F4F6] focus:outline-none"
+                  >
+                    <option value="bat">
+                      Windows .BAT скрипт (створить на диску {driveLetter}:\)
+                    </option>
+                    <option value="disk">
+                      Прямо на диск через діалог браузера
+                    </option>
+                    <option value="ps1">
+                      PowerShell .PS1 скрипт (для диска {driveLetter}:\)
+                    </option>
+                    <option value="zip">
+                      Архів .ZIP з усіма папками
+                    </option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCopyOneLine}
+                    disabled={activeFolderNames.length === 0}
+                    title="Копіювати однорядкову команду mkdir для CMD"
+                    className="inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-medium text-[#ACB2B8] hover:text-white bg-[#202F42] hover:bg-[#2A475E] border border-[#2A475E] disabled:opacity-40 rounded transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {copiedCmd ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[#6CBE35]" aria-hidden="true" />
+                        <span>Скопійовано</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Копіювати CMD</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleExecuteCreate}
+                    disabled={isCreating || activeFolderNames.length === 0}
+                    className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-[#5BA32B] hover:bg-[#6CBE35] active:bg-[#4E8E24] disabled:opacity-50 rounded shadow-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6CBE35]"
+                  >
+                    <FolderPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {isCreating
+                        ? 'Створення...'
+                        : `Створити (${activeFolderNames.length})`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Outcome Banner */}
+              {actionResult && (
+                <div
+                  className={`p-3 rounded border text-xs flex items-start gap-2 ${
+                    actionResult.ok
+                      ? 'bg-[#5BA32B]/15 border-[#5BA32B]/50 text-[#C5F29E]'
+                      : 'bg-amber-950/40 border-amber-700/60 text-amber-200'
+                  }`}
+                >
+                  {actionResult.ok ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#6CBE35]" aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" aria-hidden="true" />
+                  )}
+                  <span>{actionResult.message}</span>
+                </div>
+              )}
+
+              {/* Toggleable Live Script Preview */}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowScriptPreview((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs text-[#66C0F4] hover:underline"
+                >
+                  <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    {showScriptPreview
+                      ? 'Сховати згенерований Windows-скрипт'
+                      : 'Показати згенерований Windows-скрипт'}
+                  </span>
+                  {showScriptPreview ? (
+                    <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+
+                {showScriptPreview && (
+                  <pre className="mt-2.5 p-3.5 rounded bg-[#0E141B] border border-[#2A475E] text-[#E5E7EB] font-mono text-xs leading-relaxed overflow-x-auto max-h-48">
+                    <code>{generatedScript}</code>
+                  </pre>
+                )}
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* Helpful Quick Guide Strip (clean single-elevation Steam footer strip) */}
+        <section className="px-4 py-3 bg-[#16202D] border border-[#2A475E]/70 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs text-[#8F98A0]">
+          <div className="flex items-center gap-2">
+            <Info className="w-3.5 h-3.5 text-[#66C0F4] shrink-0" aria-hidden="true" />
+            <span>
+              Для миттєвого створення на вибраному диску Windows (<code className="font-mono text-[#66C0F4]">{driveLetter}:\</code>) натисніть <strong className="text-[#F3F4F6]">Створити</strong> та запустіть завантажений <code className="font-mono text-[#66C0F4]">.bat</code> файл, або завантажте автономний Windows-файл{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  downloadDirectPortableExe();
+                  onNotify('Завантажено перевірений FolderCreator.exe');
+                }}
+                className="font-mono text-[#6CBE35] hover:underline font-semibold"
+              >
+                FolderCreator.exe
+              </button>
+              .
+            </span>
+          </div>
+          <span className="font-mono text-[#ACB2B8] tabular-nums shrink-0">
+            UTF-8 · Windows 10 / 11
+          </span>
+        </section>
+      </div>
+    </main>
+  );
+}

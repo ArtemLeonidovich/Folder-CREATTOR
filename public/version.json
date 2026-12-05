@@ -1,9 +1,9 @@
 {
-  "version": "1.0.5",
-  "tag": "v1.0.5",
-  "name": "FolderCreator Portable v1.0.5",
-  "publishedAt": "05.12.2026, 01:18",
-  "notes": "Прибрано напис «Developed by Artem Leonidovych» із головного вікна програми (залишено у розділі «Про програму» в Налаштуваннях).",
+  "version": "1.0.6",
+  "tag": "v1.0.6",
+  "name": "FolderCreator Portable v1.0.6",
+  "publishedAt": "05.12.2026, 01:24",
+  "notes": "Виправлено перевірку оновлень (усунуто помилку ліміту GitHub API 403), замінено кнопку «Відкрити GitHub» на «Оновити».",
   "url": "/FolderCreator.exe",
   "zipAvailable": true
 }

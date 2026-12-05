@@ -4,6 +4,7 @@ export interface GithubReleaseInfo {
   tag: string;
   name: string;
   url: string;
+  exeDownloadUrl?: string;
   publishedAt: string;
   notes: string;
   isNewer: boolean;
@@ -36,10 +37,49 @@ export function compareSemver(remote: string, local: string): number {
   return 0;
 }
 
+function findExeAssetUrl(assets?: { name?: string; browser_download_url?: string }[]): string | undefined {
+  if (!assets) return undefined;
+  const match = assets.find((a) => (a.name || a.browser_download_url || '').toLowerCase().endsWith('.exe'));
+  return match?.browser_download_url;
+}
+
 async function tryGithubEndpoints(repo: string): Promise<GithubReleaseInfo | null> {
+  // 1. Raw version.json on main branch (never hits api.github.com 60/hr 403 rate limit)
+  try {
+    const rawResp = await fetch(
+      `https://raw.githubusercontent.com/${encodeURI(repo)}/main/public/version.json?t=${Date.now()}`,
+      { cache: 'no-store' }
+    );
+    if (rawResp.ok) {
+      const data = (await rawResp.json()) as {
+        version?: string;
+        tag?: string;
+        name?: string;
+        publishedAt?: string;
+        notes?: string;
+        exeUrl?: string;
+      };
+      const tag = data.tag || `v${data.version || APP_VERSION}`;
+      const cleanTag = tag.startsWith('v') || tag.startsWith('V') ? tag : `v${tag}`;
+      return {
+        tag: cleanTag,
+        name: data.name || cleanTag,
+        url: `https://github.com/${repo}/releases`,
+        exeDownloadUrl:
+          data.exeUrl || `https://github.com/${repo}/releases/download/${encodeURIComponent(cleanTag)}/FolderCreator.exe`,
+        publishedAt: data.publishedAt || '',
+        notes: data.notes || 'Перевірено через маніфест репозиторію GitHub.',
+        isNewer: compareSemver(cleanTag, APP_VERSION) > 0,
+        source: 'github',
+      };
+    }
+  } catch {
+    // Continue to API fallback
+  }
+
   const headers = { Accept: 'application/vnd.github+json' };
 
-  // 1. Official /releases/latest
+  // 2. Official /releases/latest
   try {
     const resp = await fetch(
       `https://api.github.com/repos/${encodeURI(repo)}/releases/latest`,
@@ -52,12 +92,14 @@ async function tryGithubEndpoints(repo: string): Promise<GithubReleaseInfo | nul
         html_url?: string;
         published_at?: string;
         body?: string;
+        assets?: { name?: string; browser_download_url?: string }[];
       };
       const tag = data.tag_name || APP_VERSION;
       return {
         tag,
         name: data.name || tag,
         url: data.html_url || `https://github.com/${repo}/releases`,
+        exeDownloadUrl: findExeAssetUrl(data.assets),
         publishedAt: data.published_at
           ? new Date(data.published_at).toLocaleString('uk-UA')
           : '',
@@ -70,7 +112,7 @@ async function tryGithubEndpoints(repo: string): Promise<GithubReleaseInfo | nul
     // Continue to fallbacks
   }
 
-  // 2. All releases (includes pre-releases)
+  // 3. All releases (includes pre-releases)
   try {
     const relResp = await fetch(
       `https://api.github.com/repos/${encodeURI(repo)}/releases?per_page=1`,
@@ -83,6 +125,7 @@ async function tryGithubEndpoints(repo: string): Promise<GithubReleaseInfo | nul
         html_url?: string;
         published_at?: string;
         body?: string;
+        assets?: { name?: string; browser_download_url?: string }[];
       }[];
       if (releases.length > 0) {
         const data = releases[0];
@@ -91,6 +134,7 @@ async function tryGithubEndpoints(repo: string): Promise<GithubReleaseInfo | nul
           tag,
           name: data.name || tag,
           url: data.html_url || `https://github.com/${repo}/releases`,
+          exeDownloadUrl: findExeAssetUrl(data.assets),
           publishedAt: data.published_at
             ? new Date(data.published_at).toLocaleString('uk-UA')
             : '',
@@ -104,7 +148,7 @@ async function tryGithubEndpoints(repo: string): Promise<GithubReleaseInfo | nul
     // Continue to tags
   }
 
-  // 3. Tags fallback
+  // 4. Tags fallback
   try {
     const tagsResp = await fetch(
       `https://api.github.com/repos/${encodeURI(repo)}/tags?per_page=1`,
@@ -124,34 +168,6 @@ async function tryGithubEndpoints(repo: string): Promise<GithubReleaseInfo | nul
           source: 'github',
         };
       }
-    }
-  } catch {
-    // Continue to raw version.json
-  }
-
-  // 4. Raw version.json on main branch
-  try {
-    const rawResp = await fetch(
-      `https://raw.githubusercontent.com/${encodeURI(repo)}/main/public/version.json`
-    );
-    if (rawResp.ok) {
-      const data = (await rawResp.json()) as {
-        version?: string;
-        tag?: string;
-        name?: string;
-        publishedAt?: string;
-        notes?: string;
-      };
-      const tag = data.tag || `v${data.version || APP_VERSION}`;
-      return {
-        tag,
-        name: data.name || tag,
-        url: `https://github.com/${repo}`,
-        publishedAt: data.publishedAt || '',
-        notes: data.notes || 'Перевірено через маніфест репозиторію GitHub.',
-        isNewer: compareSemver(tag, APP_VERSION) > 0,
-        source: 'github',
-      };
     }
   } catch {
     // Continue to local manifest fallback

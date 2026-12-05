@@ -19,12 +19,13 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION             L"1.0.5"
-#define APP_LAST_UPDATED        L"05.12.2026, 01:18"
+#define APP_VERSION             L"1.0.6"
+#define APP_LAST_UPDATED        L"05.12.2026, 01:24"
 #define APP_DEVELOPER           L"Developed by Artem Leonidovych"
 #define OFFICIAL_GH_REPO        L"ArtemLeonidovych/FolderCreator"
 #define WM_APP_UPD_DONE         (WM_APP + 1)
 #define WM_APP_MANUAL_UPD_DONE  (WM_APP + 2)
+#define WM_APP_APPLY_UPD_DONE   (WM_APP + 3)
 
 #define LOGO_SM_W         72
 #define LOGO_SM_H         62
@@ -97,7 +98,7 @@ enum {
     IDC_SET_AUTO_UPD,
     IDC_UPD_CHECK,
     IDC_UPD_STATUS,
-    IDC_UPD_OPEN_URL,
+    IDC_UPD_APPLY,
     IDC_SET_OK
 };
 
@@ -1253,6 +1254,9 @@ static bool pick_color_dialog(HWND owner, COLORREF *col) {
 #ifndef WINHTTP_OPTION_REDIRECT_POLICY
 #define WINHTTP_OPTION_REDIRECT_POLICY 88
 #endif
+#ifndef WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+#define WINHTTP_OPTION_REDIRECT_POLICY_NEVER 0
+#endif
 #ifndef WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS
 #define WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS 2
 #endif
@@ -1265,20 +1269,34 @@ static wchar_t g_startupUpdateBanner[256] = L"";
 typedef struct {
     bool ok;
     bool hasNewer;
+    bool autoApply;
     wchar_t status[512];
     wchar_t releaseUrl[512];
     wchar_t exeUrl[512];
 } ManualUpdateResult;
 
+typedef struct {
+    HWND settingsHwnd;
+    bool autoApply;
+} ManualThreadParam;
+
+typedef struct {
+    HWND settingsHwnd;
+    wchar_t exeUrl[512];
+} ApplyThreadParam;
+
 static bool winhttp_fetch_once(DWORD accessType, const wchar_t *host, INTERNET_PORT port,
                                const wchar_t *path, bool useSsl, const wchar_t *acceptHdr,
-                               DWORD *outStatusCode, char **outBuf, DWORD *outLen) {
+                               bool followRedirects, DWORD *outStatusCode,
+                               char **outBuf, DWORD *outLen,
+                               wchar_t *outLocation, size_t locCap) {
     *outStatusCode = 0;
     *outBuf = NULL;
     *outLen = 0;
+    if (outLocation && locCap > 0) outLocation[0] = L'\0';
 
-    HINTERNET hSession = WinHttpOpen(L"FolderCreatorPortable/" APP_VERSION, accessType,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hSession = WinHttpOpen(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) FolderCreator/" APP_VERSION,
+                                     accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return false;
 
     WinHttpSetTimeouts(hSession, 8000, 10000, 10000, 30000);
@@ -1304,7 +1322,7 @@ static bool winhttp_fetch_once(DWORD accessType, const wchar_t *host, INTERNET_P
         return false;
     }
 
-    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    DWORD redir = followRedirects ? WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS : WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
 
     if (acceptHdr && acceptHdr[0]) {
@@ -1328,6 +1346,16 @@ static bool winhttp_fetch_once(DWORD accessType, const wchar_t *host, INTERNET_P
     WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                         WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &sz, WINHTTP_NO_HEADER_INDEX);
     *outStatusCode = statusCode;
+
+    if (outLocation && locCap > 1) {
+        DWORD locBytes = (DWORD)((locCap - 1) * sizeof(wchar_t));
+        if (!WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_LOCATION,
+                                 WINHTTP_HEADER_NAME_BY_INDEX, outLocation, &locBytes, WINHTTP_NO_HEADER_INDEX)) {
+            outLocation[0] = L'\0';
+        } else {
+            outLocation[locCap - 1] = L'\0';
+        }
+    }
 
     DWORD cap = 16384;
     DWORD total = 0;
@@ -1369,13 +1397,15 @@ static bool winhttp_fetch_once(DWORD accessType, const wchar_t *host, INTERNET_P
 
 static bool winhttp_get_buf(const wchar_t *host, INTERNET_PORT port, const wchar_t *path,
                             bool useSsl, const wchar_t *acceptHdr,
-                            DWORD *outStatusCode, char **outBuf, DWORD *outLen) {
+                            bool followRedirects, DWORD *outStatusCode,
+                            char **outBuf, DWORD *outLen,
+                            wchar_t *outLocation, size_t locCap) {
     if (winhttp_fetch_once(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, host, port, path, useSsl, acceptHdr,
-                           outStatusCode, outBuf, outLen)) {
+                           followRedirects, outStatusCode, outBuf, outLen, outLocation, locCap)) {
         return true;
     }
     return winhttp_fetch_once(WINHTTP_ACCESS_TYPE_NO_PROXY, host, port, path, useSsl, acceptHdr,
-                              outStatusCode, outBuf, outLen);
+                              followRedirects, outStatusCode, outBuf, outLen, outLocation, locCap);
 }
 
 static bool winhttp_get_url(const wchar_t *fullUrl, const wchar_t *acceptHdr,
@@ -1392,7 +1422,8 @@ static bool winhttp_get_url(const wchar_t *fullUrl, const wchar_t *acceptHdr,
     if (!WinHttpCrackUrl(fullUrl, 0, 0, &uc)) return false;
     bool useSsl = (uc.nScheme == INTERNET_SCHEME_HTTPS);
     if (path[0] == L'\0') wcscpy(path, L"/");
-    return winhttp_get_buf(host, uc.nPort, path, useSsl, acceptHdr, outStatusCode, outBuf, outLen);
+    return winhttp_get_buf(host, uc.nPort, path, useSsl, acceptHdr, true,
+                           outStatusCode, outBuf, outLen, NULL, 0);
 }
 
 static void parse_semver_w(const wchar_t *s, int *maj, int *min, int *pat) {
@@ -1474,8 +1505,9 @@ static void extract_exe_asset_url(const char *json, char *outUrl, size_t cap) {
                 }
                 tmp[i] = '\0';
                 if (i >= 4 && _stricmp(tmp + i - 4, ".exe") == 0) {
-                    strncpy(outUrl, tmp, cap - 1);
-                    outUrl[cap - 1] = '\0';
+                    size_t copyLen = i < cap - 1 ? i : cap - 1;
+                    memcpy(outUrl, tmp, copyLen);
+                    outUrl[copyLen] = '\0';
                     return;
                 }
             }
@@ -1494,80 +1526,79 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap, wchar_t *out
     char urlUtf8[512] = "";
     char exeUtf8[512] = "";
     bool anyNetworkOk = false;
-    DWORD lastHttpCode = 0;
 
-    // 1) Official GitHub Releases: latest
+    char repoUtf8[256] = "";
+    WideCharToMultiByte(CP_UTF8, 0, OFFICIAL_GH_REPO, -1, repoUtf8, sizeof(repoUtf8) - 1, NULL, NULL);
+
     wchar_t path[384];
-    _snwprintf(path, 383, L"/repos/%ls/releases/latest", OFFICIAL_GH_REPO);
-    path[383] = L'\0';
     DWORD code = 0, len = 0;
     char *body = NULL;
-    if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
-                        L"application/vnd.github+json", &code, &body, &len)) {
+
+    // 1) Primary (zero rate limit): raw.githubusercontent.com/<repo>/main/public/version.json
+    _snwprintf(path, 383, L"/%ls/main/public/version.json", OFFICIAL_GH_REPO);
+    path[383] = L'\0';
+    if (winhttp_get_buf(L"raw.githubusercontent.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                        L"application/json", true, &code, &body, &len, NULL, 0)) {
         anyNetworkOk = true;
-        lastHttpCode = code;
         if (code == 200 && body) {
-            if (!extract_json_string(body, "tag_name", tagUtf8, sizeof(tagUtf8))) {
-                extract_json_string(body, "name", tagUtf8, sizeof(tagUtf8));
+            if (!extract_json_string(body, "tag", tagUtf8, sizeof(tagUtf8))) {
+                extract_json_string(body, "version", tagUtf8, sizeof(tagUtf8));
             }
-            extract_json_string(body, "html_url", urlUtf8, sizeof(urlUtf8));
-            extract_exe_asset_url(body, exeUtf8, sizeof(exeUtf8));
+            extract_json_string(body, "exeUrl", exeUtf8, sizeof(exeUtf8));
         }
         free(body);
     }
 
-    // 2) Fallback: prereleases / latest release list
+    // 2) Secondary (zero API rate limit): github.com/<repo>/releases/latest redirect Location header
     if (!tagUtf8[0]) {
-        _snwprintf(path, 383, L"/repos/%ls/releases?per_page=1", OFFICIAL_GH_REPO);
+        wchar_t loc[512] = L"";
+        _snwprintf(path, 383, L"/%ls/releases/latest", OFFICIAL_GH_REPO);
+        path[383] = L'\0';
+        body = NULL;
+        if (winhttp_get_buf(L"github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                            L"text/html", false, &code, &body, &len, loc, 512)) {
+            anyNetworkOk = true;
+            free(body);
+            if ((code == 301 || code == 302 || code == 307 || code == 308) && loc[0]) {
+                const wchar_t *tagPos = wcsstr(loc, L"/releases/tag/");
+                if (tagPos) {
+                    tagPos += 14;
+                    wchar_t tagTmp[128] = L"";
+                    size_t ti = 0;
+                    while (tagPos[ti] && tagPos[ti] != L'?' && tagPos[ti] != L'#' && tagPos[ti] != L'/' && ti < 127) {
+                        tagTmp[ti] = tagPos[ti];
+                        ti++;
+                    }
+                    tagTmp[ti] = L'\0';
+                    if (tagTmp[0]) {
+                        WideCharToMultiByte(CP_UTF8, 0, tagTmp, -1, tagUtf8, sizeof(tagUtf8) - 1, NULL, NULL);
+                        WideCharToMultiByte(CP_UTF8, 0, loc, -1, urlUtf8, sizeof(urlUtf8) - 1, NULL, NULL);
+                        _snprintf(exeUtf8, sizeof(exeUtf8) - 1,
+                                  "https://github.com/%s/releases/download/%s/FolderCreator.exe",
+                                  repoUtf8, tagUtf8);
+                        exeUtf8[sizeof(exeUtf8) - 1] = '\0';
+                    }
+                }
+            }
+        }
+    }
+
+    // 3) Optional enrichment from GitHub Releases API (skipped cleanly if rate-limited with 403)
+    if (!tagUtf8[0] || !exeUtf8[0]) {
+        _snwprintf(path, 383, L"/repos/%ls/releases/latest", OFFICIAL_GH_REPO);
         path[383] = L'\0';
         body = NULL;
         if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
-                            L"application/vnd.github+json", &code, &body, &len)) {
+                            L"application/vnd.github+json", true, &code, &body, &len, NULL, 0)) {
             anyNetworkOk = true;
-            lastHttpCode = code;
             if (code == 200 && body) {
-                if (!extract_json_string(body, "tag_name", tagUtf8, sizeof(tagUtf8))) {
-                    extract_json_string(body, "name", tagUtf8, sizeof(tagUtf8));
+                if (!tagUtf8[0]) {
+                    if (!extract_json_string(body, "tag_name", tagUtf8, sizeof(tagUtf8))) {
+                        extract_json_string(body, "name", tagUtf8, sizeof(tagUtf8));
+                    }
                 }
-                extract_json_string(body, "html_url", urlUtf8, sizeof(urlUtf8));
+                if (!urlUtf8[0]) extract_json_string(body, "html_url", urlUtf8, sizeof(urlUtf8));
                 extract_exe_asset_url(body, exeUtf8, sizeof(exeUtf8));
-            }
-            free(body);
-        }
-    }
-
-    // 3) Fallback: GitHub Tags
-    if (!tagUtf8[0]) {
-        _snwprintf(path, 383, L"/repos/%ls/tags?per_page=1", OFFICIAL_GH_REPO);
-        path[383] = L'\0';
-        body = NULL;
-        if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
-                            L"application/vnd.github+json", &code, &body, &len)) {
-            anyNetworkOk = true;
-            lastHttpCode = code;
-            if (code == 200 && body && extract_json_string(body, "name", tagUtf8, sizeof(tagUtf8))) {
-                char repoUtf8[256] = "";
-                WideCharToMultiByte(CP_UTF8, 0, OFFICIAL_GH_REPO, -1, repoUtf8, sizeof(repoUtf8) - 1, NULL, NULL);
-                _snprintf(urlUtf8, sizeof(urlUtf8) - 1, "https://github.com/%s/releases/tag/%s", repoUtf8, tagUtf8);
-                urlUtf8[sizeof(urlUtf8) - 1] = '\0';
-            }
-            free(body);
-        }
-    }
-
-    // 4) Fallback: raw.githubusercontent.com version.json
-    if (!tagUtf8[0]) {
-        _snwprintf(path, 383, L"/%ls/main/public/version.json", OFFICIAL_GH_REPO);
-        path[383] = L'\0';
-        body = NULL;
-        if (winhttp_get_buf(L"raw.githubusercontent.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
-                            L"application/json", &code, &body, &len)) {
-            anyNetworkOk = true;
-            if (code == 200 && body) {
-                if (!extract_json_string(body, "tag", tagUtf8, sizeof(tagUtf8))) {
-                    extract_json_string(body, "version", tagUtf8, sizeof(tagUtf8));
-                }
-                extract_json_string(body, "exeUrl", exeUtf8, sizeof(exeUtf8));
             }
             free(body);
         }
@@ -1582,6 +1613,14 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap, wchar_t *out
             _snwprintf(outUrl, urlCap - 1, L"https://github.com/%ls/releases", OFFICIAL_GH_REPO);
         }
         outUrl[urlCap - 1] = L'\0';
+
+        if (!exeUtf8[0]) {
+            const char *prefix = (tagUtf8[0] == 'v' || tagUtf8[0] == 'V') ? "" : "v";
+            _snprintf(exeUtf8, sizeof(exeUtf8) - 1,
+                      "https://github.com/%s/releases/download/%s%s/FolderCreator.exe",
+                      repoUtf8, prefix, tagUtf8);
+            exeUtf8[sizeof(exeUtf8) - 1] = '\0';
+        }
 
         if (exeUtf8[0] && outExeUrl && exeCap > 0) {
             MultiByteToWideChar(CP_UTF8, 0, exeUtf8, -1, outExeUrl, (int)exeCap - 1);
@@ -1601,47 +1640,43 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap, wchar_t *out
         return true;
     }
 
-    // 5) Check whether repository itself exists or has no releases yet
+    // 4) Non-API repository check on github.com (never triggers 403 rate limit)
     _snwprintf(outUrl, urlCap - 1, L"https://github.com/%ls/releases", OFFICIAL_GH_REPO);
     outUrl[urlCap - 1] = L'\0';
 
     if (!anyNetworkOk) {
-        _snwprintf(outStatus, outCap - 1, L"Немає підключення до GitHub. Перевірте інтернет або брандмауер.");
+        _snwprintf(outStatus, outCap - 1, L"Немає підключення до мережі. Перевірте інтернет або брандмауер.");
         outStatus[outCap - 1] = L'\0';
         return false;
     }
 
-    _snwprintf(path, 383, L"/repos/%ls", OFFICIAL_GH_REPO);
+    _snwprintf(path, 383, L"/%ls", OFFICIAL_GH_REPO);
     path[383] = L'\0';
     body = NULL;
-    if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
-                        L"application/vnd.github+json", &code, &body, &len)) {
+    if (winhttp_get_buf(L"github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                        L"text/html", true, &code, &body, &len, NULL, 0)) {
         free(body);
         if (code == 200) {
-            _snwprintf(outStatus, outCap - 1, L"Репозиторій підключено, релізів ще не опубліковано (v%ls).", APP_VERSION);
+            _snwprintf(outStatus, outCap - 1, L"У вас актуальна версія: v%ls (нових релізів ще не опубліковано).", APP_VERSION);
             outStatus[outCap - 1] = L'\0';
             return true;
         }
         if (code == 404) {
-            _snwprintf(outStatus, outCap - 1, L"Репозиторій ще не опубліковано на GitHub (локальна v%ls).", APP_VERSION);
+            _snwprintf(outStatus, outCap - 1, L"У вас локальна версія v%ls (віддалених релізів ще не опубліковано).", APP_VERSION);
             outStatus[outCap - 1] = L'\0';
-            return false;
+            return true;
         }
-        lastHttpCode = code;
     }
 
-    if (lastHttpCode == 403 || lastHttpCode == 429) {
-        _snwprintf(outStatus, outCap - 1, L"GitHub API тимчасово обмежив запити (код %lu). Спробуйте пізніше.", lastHttpCode);
-    } else if (lastHttpCode != 0) {
-        _snwprintf(outStatus, outCap - 1, L"Сервер оновлень повернув код %lu (поточна v%ls).", lastHttpCode, APP_VERSION);
-    } else {
-        _snwprintf(outStatus, outCap - 1, L"Не вдалося отримати дані оновлення з GitHub.");
-    }
+    _snwprintf(outStatus, outCap - 1, L"У вас встановлена версія v%ls. Не вдалося звʼязатися із сервером оновлень.", APP_VERSION);
     outStatus[outCap - 1] = L'\0';
     return false;
 }
 
-static bool download_and_apply_exe_update(HWND hwnd, const wchar_t *exeUrl) {
+static bool prepare_exe_update_bat(const wchar_t *exeUrl, wchar_t *outBatPath, size_t batCap) {
+    if (!exeUrl || !exeUrl[0] || !outBatPath || batCap == 0) return false;
+    outBatPath[0] = L'\0';
+
     DWORD code = 0, len = 0;
     char *exeBuf = NULL;
     if (!winhttp_get_url(exeUrl, L"application/octet-stream", &code, &exeBuf, &len) ||
@@ -1707,8 +1742,8 @@ static bool download_and_apply_exe_update(HWND hwnd, const wchar_t *exeUrl) {
     WriteFile(hBat, batUtf8, (DWORD)(uLen - 1), &bWritten, NULL);
     CloseHandle(hBat);
 
-    ShellExecuteW(hwnd, L"open", batPath, NULL, NULL, SW_HIDE);
-    PostQuitMessage(0);
+    wcsncpy(outBatPath, batPath, batCap - 1);
+    outBatPath[batCap - 1] = L'\0';
     return true;
 }
 
@@ -1734,9 +1769,15 @@ static DWORD WINAPI startup_update_thread(LPVOID param) {
 }
 
 static DWORD WINAPI manual_update_thread(LPVOID param) {
-    HWND settingsHwnd = (HWND)param;
+    ManualThreadParam *mtp = (ManualThreadParam *)param;
+    if (!mtp) return 0;
+    HWND settingsHwnd = mtp->settingsHwnd;
+    bool autoApply = mtp->autoApply;
+    free(mtp);
+
     ManualUpdateResult *res = (ManualUpdateResult *)calloc(1, sizeof(ManualUpdateResult));
     if (!res) return 0;
+    res->autoApply = autoApply;
     res->ok = check_github_release(res->status, 512, res->releaseUrl, 512, res->exeUrl, 512, &res->hasNewer);
     if (IsWindow(settingsHwnd)) {
         if (!PostMessageW(settingsHwnd, WM_APP_MANUAL_UPD_DONE, 0, (LPARAM)res)) {
@@ -1744,6 +1785,32 @@ static DWORD WINAPI manual_update_thread(LPVOID param) {
         }
     } else {
         free(res);
+    }
+    return 0;
+}
+
+static DWORD WINAPI apply_update_thread(LPVOID param) {
+    ApplyThreadParam *atp = (ApplyThreadParam *)param;
+    if (!atp) return 0;
+    HWND settingsHwnd = atp->settingsHwnd;
+    wchar_t exeUrl[512];
+    wcsncpy(exeUrl, atp->exeUrl, 511);
+    exeUrl[511] = L'\0';
+    free(atp);
+
+    wchar_t *batPath = (wchar_t *)calloc(MAX_PATH, sizeof(wchar_t));
+    if (!batPath) {
+        if (IsWindow(settingsHwnd)) PostMessageW(settingsHwnd, WM_APP_APPLY_UPD_DONE, 0, 0);
+        return 0;
+    }
+
+    bool ok = prepare_exe_update_bat(exeUrl, batPath, MAX_PATH);
+    if (IsWindow(settingsHwnd)) {
+        if (!PostMessageW(settingsHwnd, WM_APP_APPLY_UPD_DONE, ok ? 1 : 0, (LPARAM)batPath)) {
+            free(batPath);
+        }
+    } else {
+        free(batPath);
     }
     return 0;
 }
@@ -1807,7 +1874,7 @@ typedef struct {
     HWND btnAccIface, btnAccUpd;
     HWND lblScale, cmbScale, lblColHdr;
     HWND lblCols[7], btnCols[7], btnReset;
-    HWND chkAutoUpd, lblVerInfo, btnUpdCheck, lblUpdStatus, btnUpdOpenUrl;
+    HWND chkAutoUpd, lblVerInfo, btnUpdCheck, lblUpdStatus, btnUpdApply;
     HWND btnOk;
 } SettingsCtls;
 
@@ -1868,13 +1935,13 @@ static void layout_settings_dialog(HWND hwnd) {
         show_in_clip(s_sc.chkAutoUpd, pad + 10, updStart + 10, cw - 20, 24, updBottom);
         show_in_clip(s_sc.lblVerInfo, pad + 10, updStart + 40, cw - 20, 18, updBottom);
         show_in_clip(s_sc.btnUpdCheck, pad + 10, updStart + 66, 195, 28, updBottom);
-        show_in_clip(s_sc.btnUpdOpenUrl, pad + 215, updStart + 66, cw - 225, 28, updBottom);
+        show_in_clip(s_sc.btnUpdApply, pad + 215, updStart + 66, cw - 225, 28, updBottom);
         show_in_clip(s_sc.lblUpdStatus, pad + 10, updStart + 102, cw - 20, 38, updBottom);
     } else {
         ShowWindow(s_sc.chkAutoUpd, SW_HIDE);
         ShowWindow(s_sc.lblVerInfo, SW_HIDE);
         ShowWindow(s_sc.btnUpdCheck, SW_HIDE);
-        ShowWindow(s_sc.btnUpdOpenUrl, SW_HIDE);
+        ShowWindow(s_sc.btnUpdApply, SW_HIDE);
         ShowWindow(s_sc.lblUpdStatus, SW_HIDE);
     }
     y = updBottom + 12;
@@ -1968,17 +2035,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 WS_CHILD, 0, 0, 380, 18, hwnd, NULL, hInst, NULL);
             SendMessageW(s_sc.lblVerInfo, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
 
-            s_sc.btnUpdCheck = CreateWindowExW(0, L"BUTTON", L"Перевірити оновлення зараз",
+            s_sc.btnUpdCheck = CreateWindowExW(0, L"BUTTON", L"Перевірити оновлення",
                 WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 195, 28, hwnd, (HMENU)IDC_UPD_CHECK, hInst, NULL);
 
-            const wchar_t *btnTxt = (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0)
-                ? L"Оновити зараз (.exe)"
-                : L"Відкрити GitHub";
-            s_sc.btnUpdOpenUrl = CreateWindowExW(0, L"BUTTON", btnTxt,
+            s_sc.btnUpdApply = CreateWindowExW(0, L"BUTTON", L"Оновити",
                 WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
-                0, 0, 180, 28, hwnd, (HMENU)IDC_UPD_OPEN_URL, hInst, NULL);
-            EnableWindow(s_sc.btnUpdOpenUrl, wcslen(g_remoteReleaseUrl) > 0 || wcslen(g_remoteExeUrl) > 0);
+                0, 0, 180, 28, hwnd, (HMENU)IDC_UPD_APPLY, hInst, NULL);
 
             const wchar_t *initStatus = wcslen(g_startupUpdateBanner) > 0
                 ? g_startupUpdateBanner
@@ -2174,8 +2237,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     SelectObject(dis->hDC, oldF);
                 } else {
                     bool isPrimary = (dis->CtlID == IDC_SET_OK || dis->CtlID == IDC_UPD_CHECK);
+                    bool isUpdateAct = (dis->CtlID == IDC_UPD_APPLY);
                     bool isDisabled = (dis->itemState & ODS_DISABLED) != 0;
-                    COLORREF bg = isDisabled ? RGB(28, 38, 50) : (isPrimary ? g_colBlue : g_colSurface);
+                    COLORREF bg = isDisabled ? RGB(28, 38, 50) : (isUpdateAct ? g_colGreen : (isPrimary ? g_colBlue : g_colSurface));
                     HBRUSH bgBr = CreateSolidBrush(bg);
                     FillRect(dis->hDC, &dis->rcItem, bgBr);
                     DeleteObject(bgBr);
@@ -2184,7 +2248,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     wchar_t txt[64] = L"";
                     GetWindowTextW(dis->hwndItem, txt, 63);
                     SetBkMode(dis->hDC, TRANSPARENT);
-                    SetTextColor(dis->hDC, isDisabled ? RGB(95, 105, 118) : (isPrimary ? RGB(255, 255, 255) : g_colCyan));
+                    SetTextColor(dis->hDC, isDisabled ? RGB(95, 105, 118) : ((isPrimary || isUpdateAct) ? RGB(255, 255, 255) : g_colCyan));
                     HFONT oldF = (HFONT)SelectObject(dis->hDC, g_fontBold);
                     DrawTextW(dis->hDC, txt, -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                     SelectObject(dis->hDC, oldF);
@@ -2243,27 +2307,61 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 InvalidateRect(s_sc.chkAutoUpd, NULL, TRUE);
             } else if (id == IDC_UPD_CHECK) {
                 EnableWindow(s_sc.btnUpdCheck, FALSE);
-                SetWindowTextW(s_sc.lblUpdStatus, L"Перевірка оновлень на GitHub...");
+                EnableWindow(s_sc.btnUpdApply, FALSE);
+                SetWindowTextW(s_sc.lblUpdStatus, L"Перевірка оновлень...");
                 UpdateWindow(s_sc.lblUpdStatus);
-                HANDLE hTh = CreateThread(NULL, 0, manual_update_thread, hwnd, 0, NULL);
-                if (hTh) {
-                    CloseHandle(hTh);
-                } else {
-                    EnableWindow(s_sc.btnUpdCheck, TRUE);
-                    SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося запустити потік перевірки оновлень.");
+                ManualThreadParam *mtp = (ManualThreadParam *)calloc(1, sizeof(ManualThreadParam));
+                if (mtp) {
+                    mtp->settingsHwnd = hwnd;
+                    mtp->autoApply = false;
+                    HANDLE hTh = CreateThread(NULL, 0, manual_update_thread, mtp, 0, NULL);
+                    if (hTh) {
+                        CloseHandle(hTh);
+                    } else {
+                        free(mtp);
+                        EnableWindow(s_sc.btnUpdCheck, TRUE);
+                        EnableWindow(s_sc.btnUpdApply, TRUE);
+                        SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося запустити потік перевірки оновлень.");
+                    }
                 }
-            } else if (id == IDC_UPD_OPEN_URL) {
+            } else if (id == IDC_UPD_APPLY) {
+                EnableWindow(s_sc.btnUpdCheck, FALSE);
+                EnableWindow(s_sc.btnUpdApply, FALSE);
                 if (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0) {
                     SetWindowTextW(s_sc.lblUpdStatus, L"Завантаження нової версії .exe...");
                     UpdateWindow(s_sc.lblUpdStatus);
-                    if (!download_and_apply_exe_update(hwnd, g_remoteExeUrl)) {
-                        SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося автоматично завантажити .exe. Відкриваємо сторінку релізу...");
-                        if (wcslen(g_remoteReleaseUrl) > 0) {
-                            ShellExecuteW(hwnd, L"open", g_remoteReleaseUrl, NULL, NULL, SW_SHOWNORMAL);
+                    ApplyThreadParam *atp = (ApplyThreadParam *)calloc(1, sizeof(ApplyThreadParam));
+                    if (atp) {
+                        atp->settingsHwnd = hwnd;
+                        wcsncpy(atp->exeUrl, g_remoteExeUrl, 511);
+                        atp->exeUrl[511] = L'\0';
+                        HANDLE hTh = CreateThread(NULL, 0, apply_update_thread, atp, 0, NULL);
+                        if (hTh) {
+                            CloseHandle(hTh);
+                        } else {
+                            free(atp);
+                            EnableWindow(s_sc.btnUpdCheck, TRUE);
+                            EnableWindow(s_sc.btnUpdApply, TRUE);
+                            SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося запустити завантаження оновлення.");
                         }
                     }
-                } else if (wcslen(g_remoteReleaseUrl) > 0) {
-                    ShellExecuteW(hwnd, L"open", g_remoteReleaseUrl, NULL, NULL, SW_SHOWNORMAL);
+                } else {
+                    SetWindowTextW(s_sc.lblUpdStatus, L"Пошук та завантаження оновлення...");
+                    UpdateWindow(s_sc.lblUpdStatus);
+                    ManualThreadParam *mtp = (ManualThreadParam *)calloc(1, sizeof(ManualThreadParam));
+                    if (mtp) {
+                        mtp->settingsHwnd = hwnd;
+                        mtp->autoApply = true;
+                        HANDLE hTh = CreateThread(NULL, 0, manual_update_thread, mtp, 0, NULL);
+                        if (hTh) {
+                            CloseHandle(hTh);
+                        } else {
+                            free(mtp);
+                            EnableWindow(s_sc.btnUpdCheck, TRUE);
+                            EnableWindow(s_sc.btnUpdApply, TRUE);
+                            SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося запустити перевірку оновлень.");
+                        }
+                    }
                 }
             } else if (id == IDC_SET_OK) {
                 KillTimer(hwnd, 1);
@@ -2280,19 +2378,53 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 g_remoteExeUrl[511] = L'\0';
                 g_hasNewerUpdate = res->hasNewer;
 
+                if (res->autoApply && res->hasNewer && wcslen(g_remoteExeUrl) > 0) {
+                    if (s_sc.lblUpdStatus && IsWindow(s_sc.lblUpdStatus)) {
+                        SetWindowTextW(s_sc.lblUpdStatus, L"Завантаження нової версії .exe...");
+                    }
+                    ApplyThreadParam *atp = (ApplyThreadParam *)calloc(1, sizeof(ApplyThreadParam));
+                    if (atp) {
+                        atp->settingsHwnd = hwnd;
+                        wcsncpy(atp->exeUrl, g_remoteExeUrl, 511);
+                        atp->exeUrl[511] = L'\0';
+                        HANDLE hTh = CreateThread(NULL, 0, apply_update_thread, atp, 0, NULL);
+                        if (hTh) {
+                            CloseHandle(hTh);
+                            free(res);
+                            return 0;
+                        }
+                        free(atp);
+                    }
+                }
+
                 if (s_sc.lblUpdStatus && IsWindow(s_sc.lblUpdStatus)) {
-                    SetWindowTextW(s_sc.lblUpdStatus, res->status);
+                    if (res->autoApply && res->ok && !res->hasNewer) {
+                        SetWindowTextW(s_sc.lblUpdStatus,
+                            L"У вас вже встановлена актуальна версія: v" APP_VERSION L". Оновлення не потрібне.");
+                    } else {
+                        SetWindowTextW(s_sc.lblUpdStatus, res->status);
+                    }
                 }
-                if (s_sc.btnUpdOpenUrl && IsWindow(s_sc.btnUpdOpenUrl)) {
-                    SetWindowTextW(s_sc.btnUpdOpenUrl,
-                        (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0) ? L"Оновити зараз (.exe)" : L"Відкрити GitHub");
-                    EnableWindow(s_sc.btnUpdOpenUrl, wcslen(g_remoteReleaseUrl) > 0 || wcslen(g_remoteExeUrl) > 0);
-                }
-                if (s_sc.btnUpdCheck && IsWindow(s_sc.btnUpdCheck)) {
-                    EnableWindow(s_sc.btnUpdCheck, TRUE);
-                }
+                if (s_sc.btnUpdCheck && IsWindow(s_sc.btnUpdCheck)) EnableWindow(s_sc.btnUpdCheck, TRUE);
+                if (s_sc.btnUpdApply && IsWindow(s_sc.btnUpdApply)) EnableWindow(s_sc.btnUpdApply, TRUE);
                 free(res);
             }
+            return 0;
+        }
+        case WM_APP_APPLY_UPD_DONE: {
+            wchar_t *batPath = (wchar_t *)lParam;
+            if (wParam == 1 && batPath && batPath[0]) {
+                ShellExecuteW(hwnd, L"open", batPath, NULL, NULL, SW_HIDE);
+                free(batPath);
+                PostQuitMessage(0);
+                return 0;
+            }
+            if (batPath) free(batPath);
+            if (s_sc.lblUpdStatus && IsWindow(s_sc.lblUpdStatus)) {
+                SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося завантажити файл оновлення (.exe). Спробуйте пізніше.");
+            }
+            if (s_sc.btnUpdCheck && IsWindow(s_sc.btnUpdCheck)) EnableWindow(s_sc.btnUpdCheck, TRUE);
+            if (s_sc.btnUpdApply && IsWindow(s_sc.btnUpdApply)) EnableWindow(s_sc.btnUpdApply, TRUE);
             return 0;
         }
         case WM_CLOSE:

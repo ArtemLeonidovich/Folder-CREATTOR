@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Download,
-  ExternalLink,
   Info,
   RefreshCw,
   RotateCcw,
@@ -56,6 +55,7 @@ export function SettingsModal({
   const [updateOpen, setUpdateOpen] = useState(false);
 
   const [checking, setChecking] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const [releaseInfo, setReleaseInfo] = useState<GithubReleaseInfo | null>(initialReleaseInfo);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
@@ -83,6 +83,36 @@ export function SettingsModal({
       setErrorMsg(res.errorMsg || 'Не вдалося перевірити оновлення.');
     }
     setChecking(false);
+  };
+
+  const handleApplyUpdate = async () => {
+    setUpdating(true);
+    setErrorMsg(null);
+    try {
+      let info = releaseInfo;
+      if (!info) {
+        const res = await checkOfficialGithubRelease();
+        if (res.ok && res.releaseInfo) {
+          info = res.releaseInfo;
+          setReleaseInfo(info);
+        } else {
+          setErrorMsg(res.errorMsg || 'Не вдалося перевірити оновлення.');
+          return;
+        }
+      }
+      if (info.exeDownloadUrl && info.isNewer) {
+        const a = document.createElement('a');
+        a.href = info.exeDownloadUrl;
+        a.download = 'FolderCreator.exe';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } else {
+        await downloadPortableExeZip();
+      }
+    } finally {
+      setUpdating(false);
+    }
   };
 
   return (
@@ -376,18 +406,31 @@ export function SettingsModal({
                         </span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleCheckUpdates}
-                      disabled={checking}
-                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1A9FFF] hover:bg-[#32ABFF] disabled:opacity-60 rounded transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`}
-                        aria-hidden="true"
-                      />
-                      <span>{checking ? 'Перевірка...' : 'Перевірити оновлення зараз'}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCheckUpdates}
+                        disabled={checking || updating}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-[#1A9FFF] hover:bg-[#32ABFF] disabled:opacity-60 rounded transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>{checking ? 'Перевірка...' : 'Перевірити оновлення'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleApplyUpdate();
+                        }}
+                        disabled={checking || updating}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#5BA32B] hover:bg-[#6CBE35] disabled:opacity-60 rounded transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{updating ? 'Оновлення...' : 'Оновити'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {errorMsg && (
@@ -430,28 +473,17 @@ export function SettingsModal({
                         {releaseInfo.notes}
                       </p>
 
-                      {releaseInfo.canDownloadPortableZip ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void downloadPortableExeZip();
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#5BA32B] hover:bg-[#6CBE35] rounded transition-colors"
-                        >
-                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Завантажити актуальний Portable .EXE (ZIP)</span>
-                        </button>
-                      ) : (
-                        <a
-                          href={releaseInfo.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#66C0F4] hover:underline"
-                        >
-                          <span>Відкрити сторінку релізу на GitHub</span>
-                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                        </a>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleApplyUpdate();
+                        }}
+                        disabled={checking || updating}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#5BA32B] hover:bg-[#6CBE35] disabled:opacity-60 rounded transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Оновити</span>
+                      </button>
                     </div>
                   )}
                 </div>

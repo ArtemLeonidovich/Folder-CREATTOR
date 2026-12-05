@@ -5,17 +5,23 @@ import {
   ChevronDown,
   Download,
   Info,
+  Monitor,
+  Moon,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Sun,
   X,
 } from 'lucide-react';
 import {
   APP_DEVELOPER,
   APP_LAST_UPDATED,
   APP_LOGO_PATH,
+  APP_THEMES,
+  APP_THEME_LIST,
   APP_VERSION,
   AppSettings,
+  AppThemeMode,
   DEFAULT_PANEL_COLORS,
   PanelColors,
   THEME_PRESETS,
@@ -44,6 +50,12 @@ const COLOR_FIELDS: { key: keyof PanelColors; label: string }[] = [
   { key: 'createBtn', label: 'Кнопка «Створити»' },
 ];
 
+function ThemeIcon({ mode }: { mode: AppThemeMode }) {
+  if (mode === 'light') return <Sun className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+  if (mode === 'windows') return <Monitor className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+  return <Moon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+}
+
 export function SettingsModal({
   isOpen,
   settings,
@@ -69,6 +81,14 @@ export function SettingsModal({
         ...settings.colors,
         [key]: value,
       },
+    });
+  };
+
+  const handleSelectTheme = (mode: AppThemeMode) => {
+    onChangeSettings({
+      ...settings,
+      themeMode: mode,
+      colors: { ...APP_THEMES[mode].colors },
     });
   };
 
@@ -124,23 +144,23 @@ export function SettingsModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-[#16202D] border border-[#2A475E] rounded-lg shadow-2xl overflow-hidden text-[#E5E7EB]"
+        className="w-full max-w-2xl bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded-lg shadow-2xl overflow-hidden text-[var(--fc-text)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-5 py-3.5 bg-[#171A21] border-b border-[#2A475E] flex items-center justify-between gap-4">
+        <div className="px-5 py-3.5 bg-[var(--fc-shell)] border-b border-[var(--fc-border)] flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
-            <SlidersHorizontal className="w-4 h-4 text-[#66C0F4]" aria-hidden="true" />
-            <h2 id="settings-modal-title" className="font-display text-base font-semibold text-[#F3F4F6]">
+            <SlidersHorizontal className="w-4 h-4 text-[var(--fc-accent)]" aria-hidden="true" />
+            <h2 id="settings-modal-title" className="font-display text-base font-semibold text-[var(--fc-text)]">
               Налаштування програми
             </h2>
-            <span className="font-mono text-xs text-[#66C0F4]">v{APP_VERSION}</span>
+            <span className="font-mono text-xs text-[var(--fc-accent)]">v{APP_VERSION}</span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Закрити налаштування"
-            className="p-1.5 rounded text-[#8F98A0] hover:text-white hover:bg-[#202F42] transition-colors"
+            className="p-1.5 rounded text-[var(--fc-subtle)] hover:text-[var(--fc-text)] hover:bg-[var(--fc-surface)] transition-colors"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -149,24 +169,24 @@ export function SettingsModal({
         {/* Body */}
         <div className="p-5 space-y-3.5 max-h-[80vh] overflow-y-auto">
           {/* Smooth Collapsible Section 1: Інтерфейс */}
-          <div className="bg-[#0E141B]/70 border border-[#2A475E] rounded-lg overflow-hidden">
+          <div className="bg-[var(--fc-well)] border border-[var(--fc-border)] rounded-lg overflow-hidden">
             <button
               type="button"
               onClick={() => setInterfaceOpen((prev) => !prev)}
               aria-expanded={interfaceOpen}
-              className="w-full px-4 py-3 bg-[#171A21]/80 hover:bg-[#202F42]/70 flex items-center justify-between gap-3 text-left transition-colors"
+              className="w-full px-4 py-3 bg-[var(--fc-shell)] hover:bg-[var(--fc-surface)] flex items-center justify-between gap-3 text-left transition-colors"
             >
               <div className="flex items-center gap-2.5">
-                <SlidersHorizontal className="w-4 h-4 text-[#66C0F4] shrink-0" aria-hidden="true" />
+                <SlidersHorizontal className="w-4 h-4 text-[var(--fc-accent)] shrink-0" aria-hidden="true" />
                 <div>
-                  <div className="text-sm font-semibold text-[#F3F4F6]">Інтерфейс</div>
-                  <div className="text-[11px] text-[#8F98A0]">
-                    Масштаб ({settings.uiScale}%), палітри оформлення та кольори панелей
+                  <div className="text-sm font-semibold text-[var(--fc-text)]">Інтерфейс</div>
+                  <div className="text-[11px] text-[var(--fc-subtle)]">
+                    Тема: {APP_THEMES[settings.themeMode].name} · Масштаб ({settings.uiScale}%) · Кольори панелей
                   </div>
                 </div>
               </div>
               <ChevronDown
-                className={`w-4 h-4 text-[#8F98A0] shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                className={`w-4 h-4 text-[var(--fc-subtle)] shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                   interfaceOpen ? 'rotate-180' : ''
                 }`}
                 aria-hidden="true"
@@ -179,14 +199,14 @@ export function SettingsModal({
               }`}
             >
               <div className="overflow-hidden">
-                <div className="p-4 border-t border-[#2A475E]/70 space-y-5">
+                <div className="p-4 border-t border-[var(--fc-border)] space-y-5">
                   {/* UI Scale */}
                   <section className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="ui-scale-range" className="text-xs font-semibold text-[#F3F4F6]">
+                      <label htmlFor="ui-scale-range" className="text-xs font-semibold text-[var(--fc-text)]">
                         Масштаб інтерфейсу
                       </label>
-                      <span className="text-xs font-mono tabular-nums text-[#66C0F4]">
+                      <span className="text-xs font-mono tabular-nums text-[var(--fc-accent)]">
                         {settings.uiScale}%
                       </span>
                     </div>
@@ -204,7 +224,8 @@ export function SettingsModal({
                           uiScale: Number(e.target.value),
                         })
                       }
-                      className="w-full accent-[#1A9FFF] cursor-pointer"
+                      style={{ accentColor: 'var(--fc-primary-btn)' }}
+                      className="w-full cursor-pointer"
                     />
 
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -215,8 +236,8 @@ export function SettingsModal({
                           onClick={() => onChangeSettings({ ...settings, uiScale: pct })}
                           className={`px-2.5 py-1 text-xs font-mono tabular-nums rounded border transition-colors ${
                             settings.uiScale === pct
-                              ? 'bg-[#1A9FFF] border-[#66C0F4] text-white'
-                              : 'bg-[#0E141B] border-[#2A475E] text-[#ACB2B8] hover:text-white'
+                              ? 'bg-[var(--fc-primary-btn)] border-[var(--fc-accent)] text-white'
+                              : 'bg-[var(--fc-left-panel)] border-[var(--fc-border)] text-[var(--fc-muted)] hover:text-[var(--fc-text)]'
                           }`}
                         >
                           {pct}%
@@ -225,13 +246,13 @@ export function SettingsModal({
                     </div>
                   </section>
 
-                  <hr className="border-[#2A475E]/60" />
+                  <hr className="border-[var(--fc-border)] opacity-60" />
 
-                  {/* Theme Presets */}
-                  <section className="space-y-2.5">
+                  {/* Theme Selector (Dark default / Light / Windows) + Color Presets */}
+                  <section className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-xs font-semibold text-[#F3F4F6]">
-                        Готові палітри оформлення
+                      <h3 className="text-xs font-semibold text-[var(--fc-text)]">
+                        Вибір теми оформлення
                       </h3>
                       <button
                         type="button"
@@ -239,76 +260,132 @@ export function SettingsModal({
                           onChangeSettings({
                             ...settings,
                             uiScale: 100,
+                            themeMode: 'dark',
                             colors: { ...DEFAULT_PANEL_COLORS },
                           })
                         }
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-[#ACB2B8] hover:text-white bg-[#202F42] hover:bg-[#2A475E] rounded transition-colors"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-[var(--fc-muted)] hover:text-[var(--fc-text)] bg-[var(--fc-surface)] hover:bg-[var(--fc-surface-hover)] rounded transition-colors"
                       >
                         <RotateCcw className="w-3 h-3" aria-hidden="true" />
                         <span>Скинути все</span>
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {THEME_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() =>
-                            onChangeSettings({
-                              ...settings,
-                              colors: { ...preset.colors },
-                            })
-                          }
-                          className="p-2.5 text-left bg-[#0E141B] hover:bg-[#202F42] border border-[#2A475E] rounded transition-colors space-y-1.5"
-                        >
-                          <div className="flex items-center gap-1">
-                            <span
-                              className="w-3.5 h-3.5 rounded-sm border border-white/15"
-                              style={{ backgroundColor: preset.colors.canvas }}
-                            />
-                            <span
-                              className="w-3.5 h-3.5 rounded-sm border border-white/15"
-                              style={{ backgroundColor: preset.colors.leftPanel }}
-                            />
-                            <span
-                              className="w-3.5 h-3.5 rounded-sm border border-white/15"
-                              style={{ backgroundColor: preset.colors.accent }}
-                            />
-                            <span
-                              className="w-3.5 h-3.5 rounded-sm border border-white/15"
-                              style={{ backgroundColor: preset.colors.createBtn }}
-                            />
-                          </div>
-                          <div className="text-xs font-medium text-[#F3F4F6] truncate">
-                            {preset.name}
-                          </div>
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="radiogroup" aria-label="Тема оформлення">
+                      {APP_THEME_LIST.map((themeDef) => {
+                        const isActive = settings.themeMode === themeDef.id;
+                        return (
+                          <button
+                            key={themeDef.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={isActive}
+                            onClick={() => handleSelectTheme(themeDef.id)}
+                            className={`p-3 text-left rounded-md border transition-all space-y-2 ${
+                              isActive
+                                ? 'bg-[var(--fc-surface)] border-[var(--fc-accent)] ring-1 ring-[var(--fc-accent)]'
+                                : 'bg-[var(--fc-left-panel)] hover:bg-[var(--fc-surface)] border-[var(--fc-border)]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--fc-text)]">
+                                <span className={isActive ? 'text-[var(--fc-accent)]' : 'text-[var(--fc-muted)]'}>
+                                  <ThemeIcon mode={themeDef.id} />
+                                </span>
+                                <span>{themeDef.name}</span>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <span
+                                  className="w-3 h-3 rounded-sm border border-black/20"
+                                  style={{ backgroundColor: themeDef.colors.canvas }}
+                                />
+                                <span
+                                  className="w-3 h-3 rounded-sm border border-black/20"
+                                  style={{ backgroundColor: themeDef.colors.leftPanel }}
+                                />
+                                <span
+                                  className="w-3 h-3 rounded-sm border border-black/20"
+                                  style={{ backgroundColor: themeDef.colors.accent }}
+                                />
+                              </div>
+                            </div>
+                            <div className="text-[11px] text-[var(--fc-subtle)] truncate">
+                              {themeDef.badge ||
+                                (themeDef.id === 'light'
+                                  ? 'Світла палітра для дня'
+                                  : 'Класичний стиль Windows')}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="pt-1 space-y-2">
+                      <div className="text-[11px] font-medium text-[var(--fc-muted)]">
+                        Додаткові темні палітри
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {THEME_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() =>
+                              onChangeSettings({
+                                ...settings,
+                                themeMode: preset.themeMode,
+                                colors: { ...preset.colors },
+                              })
+                            }
+                            className="p-2.5 text-left bg-[var(--fc-left-panel)] hover:bg-[var(--fc-surface)] border border-[var(--fc-border)] rounded transition-colors space-y-1.5"
+                          >
+                            <div className="flex items-center gap-1">
+                              <span
+                                className="w-3.5 h-3.5 rounded-sm border border-black/20"
+                                style={{ backgroundColor: preset.colors.canvas }}
+                              />
+                              <span
+                                className="w-3.5 h-3.5 rounded-sm border border-black/20"
+                                style={{ backgroundColor: preset.colors.leftPanel }}
+                              />
+                              <span
+                                className="w-3.5 h-3.5 rounded-sm border border-black/20"
+                                style={{ backgroundColor: preset.colors.accent }}
+                              />
+                              <span
+                                className="w-3.5 h-3.5 rounded-sm border border-black/20"
+                                style={{ backgroundColor: preset.colors.createBtn }}
+                              />
+                            </div>
+                            <div className="text-xs font-medium text-[var(--fc-text)] truncate">
+                              {preset.name}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </section>
 
-                  <hr className="border-[#2A475E]/60" />
+                  <hr className="border-[var(--fc-border)] opacity-60" />
 
                   {/* Per-panel Color Pickers */}
                   <section className="space-y-2.5">
-                    <h3 className="text-xs font-semibold text-[#F3F4F6]">
+                    <h3 className="text-xs font-semibold text-[var(--fc-text)]">
                       Колір окремих панелей
                     </h3>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {COLOR_FIELDS.map((field) => (
                         <div
                           key={field.key}
-                          className="flex items-center justify-between gap-3 px-3 py-2 bg-[#0E141B] border border-[#2A475E] rounded"
+                          className="flex items-center justify-between gap-3 px-3 py-2 bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded"
                         >
                           <label
                             htmlFor={`color-${field.key}`}
-                            className="text-xs text-[#ACB2B8] truncate"
+                            className="text-xs text-[var(--fc-muted)] truncate"
                           >
                             {field.label}
                           </label>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-[11px] font-mono text-[#8F98A0] uppercase">
+                            <span className="text-[11px] font-mono text-[var(--fc-subtle)] uppercase">
                               {settings.colors[field.key]}
                             </span>
                             <input
@@ -316,7 +393,7 @@ export function SettingsModal({
                               type="color"
                               value={settings.colors[field.key]}
                               onChange={(e) => updateColor(field.key, e.target.value)}
-                              className="w-7 h-7 p-0 border border-[#2A475E] rounded bg-transparent cursor-pointer"
+                              className="w-7 h-7 p-0 border border-[var(--fc-border)] rounded bg-transparent cursor-pointer"
                             />
                           </div>
                         </div>
@@ -329,24 +406,24 @@ export function SettingsModal({
           </div>
 
           {/* Smooth Collapsible Section 2: Оновлення */}
-          <div className="bg-[#0E141B]/70 border border-[#2A475E] rounded-lg overflow-hidden">
+          <div className="bg-[var(--fc-well)] border border-[var(--fc-border)] rounded-lg overflow-hidden">
             <button
               type="button"
               onClick={() => setUpdateOpen((prev) => !prev)}
               aria-expanded={updateOpen}
-              className="w-full px-4 py-3 bg-[#171A21]/80 hover:bg-[#202F42]/70 flex items-center justify-between gap-3 text-left transition-colors"
+              className="w-full px-4 py-3 bg-[var(--fc-shell)] hover:bg-[var(--fc-surface)] flex items-center justify-between gap-3 text-left transition-colors"
             >
               <div className="flex items-center gap-2.5">
-                <RefreshCw className="w-4 h-4 text-[#66C0F4] shrink-0" aria-hidden="true" />
+                <RefreshCw className="w-4 h-4 text-[var(--fc-accent)] shrink-0" aria-hidden="true" />
                 <div>
-                  <div className="text-sm font-semibold text-[#F3F4F6]">Оновлення</div>
-                  <div className="text-[11px] text-[#8F98A0]">
+                  <div className="text-sm font-semibold text-[var(--fc-text)]">Оновлення</div>
+                  <div className="text-[11px] text-[var(--fc-subtle)]">
                     Версія v{APP_VERSION} · Автоматичне оновлення {settings.autoCheckUpdates ? 'увімкнено' : 'вимкнено'}
                   </div>
                 </div>
               </div>
               <ChevronDown
-                className={`w-4 h-4 text-[#8F98A0] shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                className={`w-4 h-4 text-[var(--fc-subtle)] shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                   updateOpen ? 'rotate-180' : ''
                 }`}
                 aria-hidden="true"
@@ -359,14 +436,14 @@ export function SettingsModal({
               }`}
             >
               <div className="overflow-hidden">
-                <div className="p-4 border-t border-[#2A475E]/70 space-y-4">
+                <div className="p-4 border-t border-[var(--fc-border)] space-y-4">
                   {/* Auto-update toggle (no repo picker/editor) */}
-                  <div className="p-3 bg-[#0E141B] border border-[#2A475E] rounded flex items-center justify-between gap-4">
+                  <div className="p-3 bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded flex items-center justify-between gap-4">
                     <div>
-                      <div className="text-xs font-semibold text-[#F3F4F6]">
+                      <div className="text-xs font-semibold text-[var(--fc-text)]">
                         Автоматичне оновлення
                       </div>
-                      <div className="text-[11px] text-[#8F98A0] mt-0.5">
+                      <div className="text-[11px] text-[var(--fc-subtle)] mt-0.5">
                         Автоматично перевіряти наявність нової версії на GitHub при кожному запуску
                       </div>
                     </div>
@@ -381,14 +458,19 @@ export function SettingsModal({
                           autoCheckUpdates: !settings.autoCheckUpdates,
                         })
                       }
+                      style={
+                        settings.autoCheckUpdates
+                          ? { backgroundColor: 'var(--fc-create-btn)', borderColor: 'var(--fc-create-btn)' }
+                          : undefined
+                      }
                       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
                         settings.autoCheckUpdates
-                          ? 'bg-[#5BA32B] border-[#6CBE35]'
-                          : 'bg-[#202F42] border-[#2A475E]'
+                          ? ''
+                          : 'bg-[var(--fc-surface)] border-[var(--fc-border)]'
                       }`}
                     >
                       <span
-                        className={`inline-block h-4 w-4 rounded-full bg-white transition-transform duration-200 ${
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-200 ${
                           settings.autoCheckUpdates ? 'translate-x-6' : 'translate-x-1'
                         }`}
                       />
@@ -396,12 +478,12 @@ export function SettingsModal({
                   </div>
 
                   {/* Version and Check button */}
-                  <div className="p-3.5 bg-[#0E141B] border border-[#2A475E] rounded flex flex-wrap items-center justify-between gap-4">
+                  <div className="p-3.5 bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded flex flex-wrap items-center justify-between gap-4">
                     <div className="space-y-0.5">
-                      <div className="text-[11px] text-[#8F98A0]">Поточна версія програми</div>
-                      <div className="font-mono text-sm font-bold text-[#F3F4F6]">
+                      <div className="text-[11px] text-[var(--fc-subtle)]">Поточна версія програми</div>
+                      <div className="font-mono text-sm font-bold text-[var(--fc-text)]">
                         v{APP_VERSION}{' '}
-                        <span className="text-xs font-normal text-[#8F98A0]">
+                        <span className="text-xs font-normal text-[var(--fc-subtle)]">
                           · апдейт {APP_LAST_UPDATED}
                         </span>
                       </div>
@@ -411,7 +493,8 @@ export function SettingsModal({
                         type="button"
                         onClick={handleCheckUpdates}
                         disabled={checking || updating}
-                        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-[#1A9FFF] hover:bg-[#32ABFF] disabled:opacity-60 rounded transition-colors whitespace-nowrap shrink-0"
+                        style={{ backgroundColor: 'var(--fc-primary-btn)' }}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-60 rounded transition-all whitespace-nowrap shrink-0"
                       >
                         <RefreshCw
                           className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`}
@@ -425,7 +508,8 @@ export function SettingsModal({
                           void handleApplyUpdate();
                         }}
                         disabled={checking || updating}
-                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#5BA32B] hover:bg-[#6CBE35] disabled:opacity-60 rounded transition-colors whitespace-nowrap shrink-0"
+                        style={{ backgroundColor: 'var(--fc-create-btn)' }}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-60 rounded transition-all whitespace-nowrap shrink-0"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>{updating ? 'Оновлення...' : 'Оновити'}</span>
@@ -434,8 +518,15 @@ export function SettingsModal({
                   </div>
 
                   {errorMsg && (
-                    <div className="p-3 rounded border border-amber-700/60 bg-amber-950/40 text-xs text-amber-200 flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" aria-hidden="true" />
+                    <div
+                      style={{
+                        backgroundColor: 'var(--fc-status-err-bg)',
+                        borderColor: 'var(--fc-status-err-border)',
+                        color: 'var(--fc-status-err-text)',
+                      }}
+                      className="p-3 rounded border text-xs flex items-start gap-2"
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" aria-hidden="true" />
                       <span>{errorMsg}</span>
                     </div>
                   )}
@@ -445,14 +536,14 @@ export function SettingsModal({
                       className={`p-3.5 rounded border space-y-2 ${
                         releaseInfo.isNewer
                           ? 'bg-[#5BA32B]/15 border-[#5BA32B]/60'
-                          : 'bg-[#0E141B] border-[#2A475E]'
+                          : 'bg-[var(--fc-left-panel)] border-[var(--fc-border)]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-[#F3F4F6]">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--fc-text)]">
                           <CheckCircle2
                             className={`w-4 h-4 ${
-                              releaseInfo.isNewer ? 'text-[#6CBE35]' : 'text-[#66C0F4]'
+                              releaseInfo.isNewer ? 'text-[#5BA32B]' : 'text-[var(--fc-accent)]'
                             }`}
                             aria-hidden="true"
                           />
@@ -463,13 +554,13 @@ export function SettingsModal({
                           </span>
                         </div>
                         {releaseInfo.publishedAt && (
-                          <span className="text-[11px] font-mono text-[#8F98A0]">
+                          <span className="text-[11px] font-mono text-[var(--fc-subtle)]">
                             {releaseInfo.publishedAt}
                           </span>
                         )}
                       </div>
 
-                      <p className="text-xs text-[#ACB2B8] whitespace-pre-line leading-relaxed max-h-28 overflow-y-auto">
+                      <p className="text-xs text-[var(--fc-muted)] whitespace-pre-line leading-relaxed max-h-28 overflow-y-auto">
                         {releaseInfo.notes}
                       </p>
 
@@ -479,7 +570,8 @@ export function SettingsModal({
                           void handleApplyUpdate();
                         }}
                         disabled={checking || updating}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#5BA32B] hover:bg-[#6CBE35] disabled:opacity-60 rounded transition-colors"
+                        style={{ backgroundColor: 'var(--fc-create-btn)' }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-60 rounded transition-all"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Оновити</span>
@@ -492,8 +584,8 @@ export function SettingsModal({
           </div>
 
           {/* Section 3: Про програму (inside Settings) */}
-          <section className="p-4 bg-[#0E141B] border border-[#2A475E] rounded-lg space-y-3.5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#66C0F4]">
+          <section className="p-4 bg-[var(--fc-well)] border border-[var(--fc-border)] rounded-lg space-y-3.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--fc-accent)]">
               <Info className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>Про програму</span>
             </div>
@@ -510,7 +602,7 @@ export function SettingsModal({
                     className="w-52 h-auto object-contain select-none"
                   />
                 ) : (
-                  <span className="font-display font-bold text-lg text-[#F3F4F6]">
+                  <span className="font-display font-bold text-lg text-[var(--fc-text)]">
                     FolderCreator
                   </span>
                 )}
@@ -518,38 +610,39 @@ export function SettingsModal({
 
               <div className="space-y-2 text-xs">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="font-display text-sm font-bold text-[#F3F4F6]">
+                  <span className="font-display text-sm font-bold text-[var(--fc-text)]">
                     FolderCreator Portable
                   </span>
-                  <span className="font-mono text-xs text-[#66C0F4]">
+                  <span className="font-mono text-xs text-[var(--fc-accent)]">
                     Версія {APP_VERSION}
                   </span>
                 </div>
-                <p className="text-[#ACB2B8] leading-relaxed">
-                  Портативна утиліта для Windows у стилі Steam для масового створення папок зі списку або переліку через кому з гнучкою нумерацією, вибором диска, попереднім переглядом та налаштуванням інтерфейсу.
+                <p className="text-[var(--fc-muted)] leading-relaxed">
+                  Портативна утиліта для Windows для масового створення папок зі списку або переліку через кому з гнучкою нумерацією, вибором диска, попереднім переглядом та налаштуванням інтерфейсу.
                 </p>
               </div>
             </div>
 
-            <div className="pt-3 border-t border-[#2A475E]/60 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="text-[#ACB2B8]">
-                <span className="text-[#8F98A0]">Останній апдейт: </span>
-                <span className="font-mono text-[#F3F4F6]">{APP_LAST_UPDATED}</span>
+            <div className="pt-3 border-t border-[var(--fc-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="text-[var(--fc-muted)]">
+                <span className="text-[var(--fc-subtle)]">Останній апдейт: </span>
+                <span className="font-mono text-[var(--fc-text)]">{APP_LAST_UPDATED}</span>
               </div>
-              <div className="font-semibold text-[#F3F4F6]">{APP_DEVELOPER}</div>
+              <div className="font-semibold text-[var(--fc-text)]">{APP_DEVELOPER}</div>
             </div>
           </section>
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 bg-[#171A21] border-t border-[#2A475E] flex items-center justify-between gap-3">
-          <span className="text-xs text-[#8F98A0]">
+        <div className="px-5 py-3 bg-[var(--fc-shell)] border-t border-[var(--fc-border)] flex items-center justify-between gap-3">
+          <span className="text-xs text-[var(--fc-subtle)]">
             {APP_DEVELOPER} · v{APP_VERSION}
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 text-xs font-semibold text-white bg-[#1A9FFF] hover:bg-[#32ABFF] rounded transition-colors"
+            style={{ backgroundColor: 'var(--fc-primary-btn)' }}
+            className="px-5 py-2 text-xs font-semibold text-white hover:brightness-110 rounded transition-all"
           >
             Готово
           </button>

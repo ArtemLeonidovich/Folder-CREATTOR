@@ -7,7 +7,7 @@
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-    /* Configurable Steam Panel Palette */
+    /* Configurable Steam Panel Palette (Dark default) */
     --fc-shell: #171A21;
     --fc-canvas: #1B2838;
     --fc-left-panel: #16202D;
@@ -16,12 +16,28 @@
     --fc-border: #2A475E;
     --fc-accent: #66C0F4;
     --fc-create-btn: #5BA32B;
+
+    /* Semantic Theme Surface & Text Tokens */
+    --fc-surface: #202F42;
+    --fc-surface-hover: #2A475E;
+    --fc-subpanel: #141D29;
+    --fc-header-band: #121A24;
+    --fc-text: #F3F4F6;
+    --fc-muted: #ACB2B8;
+    --fc-subtle: #8F98A0;
+    --fc-placeholder: #5B6B7C;
+    --fc-primary-btn: #1A9FFF;
+    --fc-primary-btn-hover: #32ABFF;
+    --fc-status-ok-text: #C5F29E;
+    --fc-status-err-bg: rgba(69, 26, 3, 0.45);
+    --fc-status-err-text: #FDE68A;
+    --fc-status-err-border: rgba(180, 83, 9, 0.6);
   }
 
   body {
     font-family: var(--font-sans);
     background-color: var(--fc-canvas);
-    color: #E5E7EB;
+    color: var(--fc-text);
     overflow-x: hidden;
   }
 
@@ -49,5 +65,5 @@
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3D6585;
+  background: var(--fc-surface-hover);
 }

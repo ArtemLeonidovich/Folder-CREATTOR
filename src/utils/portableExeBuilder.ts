@@ -707,10 +707,14 @@ export const PORTABLE_README_UA = `FolderCreator Portable (.EXE) — Інстр�
 4. Отриманий "FolderCreator.exe" повністю portable: його можна переносити на флешку або запускати без встановлення.
 `;
 
-export function getVerifiedExeBytes(): Uint8Array {
+let cachedExeBytes: Uint8Array<ArrayBuffer> | null = null;
+
+export function getVerifiedExeBytes(): Uint8Array<ArrayBuffer> {
+  if (cachedExeBytes) return cachedExeBytes;
   const binary = atob(FOLDER_CREATOR_EXE_BASE64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
   if (
@@ -720,14 +724,13 @@ export function getVerifiedExeBytes(): Uint8Array {
   ) {
     throw new Error('Пошкоджено внутрішній образ FolderCreator.exe');
   }
+  cachedExeBytes = bytes;
   return bytes;
 }
 
 export function downloadDirectPortableExe(): void {
   const bytes = getVerifiedExeBytes();
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy.buffer], { type: 'application/octet-stream' });
+  const blob = new Blob([bytes], { type: 'application/octet-stream' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

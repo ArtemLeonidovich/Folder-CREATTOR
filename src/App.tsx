@@ -7,7 +7,12 @@ import { SettingsModal } from './components/SettingsModal';
 import { SidebarConfig } from './components/SidebarConfig';
 import { TopBar, AppViewMode } from './components/TopBar';
 import { TreeCanvas } from './components/TreeCanvas';
-import { AppSettings, DEFAULT_APP_SETTINGS, DEFAULT_PANEL_COLORS } from './config/appMeta';
+import {
+  APP_THEMES,
+  AppSettings,
+  AppThemeMode,
+  DEFAULT_APP_SETTINGS,
+} from './config/appMeta';
 import { checkOfficialGithubRelease, GithubReleaseInfo } from './utils/githubUpdate';
 import { BUILTIN_BLUEPRINTS, cloneTreeWithFreshIds } from './data/blueprints';
 import {
@@ -50,18 +55,22 @@ const DEFAULT_VARIABLES: TemplateVariable[] = [
 
 export default function App() {
   const [activeView, setActiveView] = useState<AppViewMode>('mass');
-  const [theme, setTheme] = useState<'light' | 'dark'>('dark');
 
   const [settings, setSettings] = useState<AppSettings>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_SETTINGS);
       if (!raw) return DEFAULT_APP_SETTINGS;
       const parsed = JSON.parse(raw) as Partial<AppSettings>;
+      const themeMode: AppThemeMode =
+        parsed.themeMode === 'light' || parsed.themeMode === 'windows' || parsed.themeMode === 'dark'
+          ? parsed.themeMode
+          : 'dark';
       return {
         uiScale: parsed.uiScale ?? 100,
+        themeMode,
         autoCheckUpdates: parsed.autoCheckUpdates ?? DEFAULT_APP_SETTINGS.autoCheckUpdates,
         colors: {
-          ...DEFAULT_PANEL_COLORS,
+          ...APP_THEMES[themeMode].colors,
           ...(parsed.colors || {}),
         },
       };
@@ -115,15 +124,15 @@ export default function App() {
 
   useEffect(() => {
     const rootEl = document.documentElement;
-    if (theme === 'dark') {
+    const isDark = settings.themeMode === 'dark';
+    const tokens = APP_THEMES[settings.themeMode].tokens;
+
+    if (isDark) {
       rootEl.classList.add('dark');
     } else {
       rootEl.classList.remove('dark');
     }
-  }, [theme]);
 
-  useEffect(() => {
-    const rootEl = document.documentElement;
     rootEl.style.fontSize = `${(settings.uiScale / 100) * 16}px`;
     rootEl.style.setProperty('--fc-shell', settings.colors.shell);
     rootEl.style.setProperty('--fc-canvas', settings.colors.canvas);
@@ -133,6 +142,21 @@ export default function App() {
     rootEl.style.setProperty('--fc-border', settings.colors.border);
     rootEl.style.setProperty('--fc-accent', settings.colors.accent);
     rootEl.style.setProperty('--fc-create-btn', settings.colors.createBtn);
+
+    rootEl.style.setProperty('--fc-surface', tokens.surface);
+    rootEl.style.setProperty('--fc-surface-hover', tokens.surfaceHover);
+    rootEl.style.setProperty('--fc-subpanel', tokens.subpanel);
+    rootEl.style.setProperty('--fc-header-band', tokens.headerBand);
+    rootEl.style.setProperty('--fc-text', tokens.text);
+    rootEl.style.setProperty('--fc-muted', tokens.muted);
+    rootEl.style.setProperty('--fc-subtle', tokens.subtle);
+    rootEl.style.setProperty('--fc-placeholder', tokens.placeholder);
+    rootEl.style.setProperty('--fc-primary-btn', tokens.primaryBtn);
+    rootEl.style.setProperty('--fc-primary-btn-hover', tokens.primaryBtnHover);
+    rootEl.style.setProperty('--fc-status-ok-text', tokens.statusOkText);
+    rootEl.style.setProperty('--fc-status-err-bg', tokens.statusErrBg);
+    rootEl.style.setProperty('--fc-status-err-text', tokens.statusErrText);
+    rootEl.style.setProperty('--fc-status-err-border', tokens.statusErrBorder);
 
     try {
       localStorage.setItem(STORAGE_SETTINGS, JSON.stringify(settings));
@@ -327,8 +351,8 @@ export default function App() {
 
   return (
     <div
-      style={{ backgroundColor: 'var(--fc-canvas)' }}
-      className="min-h-screen h-screen flex flex-col text-[#E5E7EB]"
+      style={{ backgroundColor: 'var(--fc-canvas)', color: 'var(--fc-text)' }}
+      className="min-h-screen h-screen flex flex-col"
     >
       <TopBar
         activeView={activeView}
@@ -376,8 +400,14 @@ export default function App() {
             onToggleAutoNumber={() => setAutoNumberFolders((v) => !v)}
             exportOptions={exportOptions}
             onChangeExportOptions={setExportOptions}
-            theme={theme}
-            onSetTheme={setTheme}
+            theme={settings.themeMode === 'dark' ? 'dark' : 'light'}
+            onSetTheme={(nextTheme) =>
+              setSettings((prev) => ({
+                ...prev,
+                themeMode: nextTheme,
+                colors: { ...APP_THEMES[nextTheme].colors },
+              }))
+            }
             onSaveAsBlueprint={() => setActiveView('blueprints')}
           />
 

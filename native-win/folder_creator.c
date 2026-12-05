@@ -19,10 +19,11 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION             L"1.0.7"
-#define APP_LAST_UPDATED        L"05.12.2026, 01:31"
+#define APP_VERSION             L"1.0.9"
+#define APP_LAST_UPDATED        L"05.12.2026, 01:49"
 #define APP_DEVELOPER           L"Developed by Artem Leonidovych"
 #define OFFICIAL_GH_REPO        L"ArtemLeonidovych/FolderCreator"
+#define SHARED_APP_HOST         L"ais-pre-jffvusxiawrt6tpswe5lg4-683879644881.europe-west1.run.app"
 #define WM_APP_UPD_DONE         (WM_APP + 1)
 #define WM_APP_MANUAL_UPD_DONE  (WM_APP + 2)
 #define WM_APP_APPLY_UPD_DONE   (WM_APP + 3)
@@ -32,7 +33,8 @@
 #define LOGO_CARD_W       176
 #define LOGO_CARD_H       152
 
-// Dynamic Steam Palette (customizable & persisted to FolderCreator.ini)
+// Dynamic Theme Palette (0 = Темна [default], 1 = Світла, 2 = Тема Windows)
+static int      g_themeMode     = 0;
 static COLORREF g_colShell      = RGB(23, 26, 33);
 static COLORREF g_colCanvas     = RGB(27, 40, 56);
 static COLORREF g_colLeftPanel  = RGB(22, 32, 45);
@@ -51,6 +53,7 @@ static bool g_autoUpdate = true;
 static wchar_t g_iniPath[MAX_PATH] = L"";
 static HBITMAP g_bmpLogoSm = NULL;
 static HBITMAP g_bmpLogoCard = NULL;
+static HWND s_hwndSettings = NULL;
 
 #define IDT_BRAND_HOLD 10
 #define IDT_BRAND_ANIM 11
@@ -93,6 +96,7 @@ enum {
     IDC_ACC_INTERFACE = 301,
     IDC_ACC_UPDATE,
     IDC_SET_SCALE,
+    IDC_SET_THEME,
     IDC_SET_COL_SHELL,
     IDC_SET_COL_CANVAS,
     IDC_SET_COL_LEFT,
@@ -111,6 +115,7 @@ enum {
 typedef struct {
     wchar_t *raw;
     wchar_t *finalName;
+    int parsedIdx;
     bool isEdited;
     bool isExtra;
 } FolderRow;
@@ -164,6 +169,12 @@ static int g_driveCount = 0;
 static wchar_t g_lastCreatedPath[MAX_PATH * 2] = L"";
 static bool g_suppressEvents = false;
 static int g_selectedRow = -1;
+
+// Cached offscreen DC/bitmap for zero-allocation brand animation repaints
+static HDC g_brandMemDc = NULL;
+static HBITMAP g_brandMemBmp = NULL;
+static int g_brandBmpW = 0;
+static int g_brandBmpH = 0;
 
 // Forward declarations
 static void layout_controls(int W, int H);
@@ -221,9 +232,59 @@ static void init_ini_path(void) {
     }
 }
 
+static void apply_theme_preset(int mode) {
+    if (mode < 0 || mode > 2) mode = 0;
+    g_themeMode = mode;
+    if (mode == 1) {
+        // Світла тема
+        g_colShell      = RGB(232, 238, 245);
+        g_colCanvas     = RGB(244, 247, 251);
+        g_colLeftPanel  = RGB(255, 255, 255);
+        g_colRightPanel = RGB(255, 255, 255);
+        g_colSurface    = RGB(226, 232, 240);
+        g_colWell       = RGB(248, 250, 252);
+        g_colBorder     = RGB(203, 213, 225);
+        g_colCyan       = RGB(2, 132, 199);
+        g_colBlue       = RGB(2, 132, 199);
+        g_colGreen      = RGB(22, 163, 74);
+        g_colText       = RGB(15, 23, 42);
+        g_colMuted      = RGB(71, 85, 105);
+    } else if (mode == 2) {
+        // Тема Windows
+        g_colShell      = RGB(230, 233, 238);
+        g_colCanvas     = RGB(243, 243, 243);
+        g_colLeftPanel  = RGB(255, 255, 255);
+        g_colRightPanel = RGB(255, 255, 255);
+        g_colSurface    = RGB(229, 231, 235);
+        g_colWell       = RGB(249, 250, 251);
+        g_colBorder     = RGB(199, 205, 214);
+        g_colCyan       = RGB(0, 103, 192);
+        g_colBlue       = RGB(0, 103, 192);
+        g_colGreen      = RGB(16, 124, 16);
+        g_colText       = RGB(17, 24, 39);
+        g_colMuted      = RGB(55, 65, 81);
+    } else {
+        // Темна тема (за замовчуванням)
+        g_colShell      = RGB(23, 26, 33);
+        g_colCanvas     = RGB(27, 40, 56);
+        g_colLeftPanel  = RGB(22, 32, 45);
+        g_colRightPanel = RGB(22, 32, 45);
+        g_colSurface    = RGB(32, 47, 66);
+        g_colWell       = RGB(14, 20, 27);
+        g_colBorder     = RGB(42, 71, 94);
+        g_colCyan       = RGB(102, 192, 244);
+        g_colBlue       = RGB(26, 159, 255);
+        g_colGreen      = RGB(91, 163, 43);
+        g_colText       = RGB(243, 244, 246);
+        g_colMuted      = RGB(172, 178, 184);
+    }
+}
+
 static void save_ini_settings(void) {
     if (!g_iniPath[0]) return;
     wchar_t buf[64];
+    _snwprintf(buf, 63, L"%d", g_themeMode);
+    WritePrivateProfileStringW(L"Settings", L"ThemeMode", buf, g_iniPath);
     _snwprintf(buf, 63, L"%d", g_uiScale);
     WritePrivateProfileStringW(L"Settings", L"Scale", buf, g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"AutoUpdate", g_autoUpdate ? L"1" : L"0", g_iniPath);
@@ -233,11 +294,16 @@ static void save_ini_settings(void) {
         { L"ColCanvas", g_colCanvas },
         { L"ColLeftPanel", g_colLeftPanel },
         { L"ColRightPanel", g_colRightPanel },
+        { L"ColSurface", g_colSurface },
         { L"ColWell", g_colWell },
+        { L"ColBorder", g_colBorder },
         { L"ColCyan", g_colCyan },
+        { L"ColBlue", g_colBlue },
         { L"ColGreen", g_colGreen },
+        { L"ColText", g_colText },
+        { L"ColMuted", g_colMuted },
     };
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < (int)(sizeof(cols) / sizeof(cols[0])); i++) {
         _snwprintf(buf, 63, L"%u", (unsigned int)cols[i].c);
         WritePrivateProfileStringW(L"Settings", cols[i].k, buf, g_iniPath);
     }
@@ -245,6 +311,9 @@ static void save_ini_settings(void) {
 
 static void load_ini_settings(void) {
     if (!g_iniPath[0]) return;
+    int tm = GetPrivateProfileIntW(L"Settings", L"ThemeMode", 0, g_iniPath);
+    apply_theme_preset(tm);
+
     int s = GetPrivateProfileIntW(L"Settings", L"Scale", 100, g_iniPath);
     if (s >= 80 && s <= 150) g_uiScale = s;
 
@@ -254,9 +323,14 @@ static void load_ini_settings(void) {
     g_colCanvas     = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColCanvas",     (int)g_colCanvas,     g_iniPath);
     g_colLeftPanel  = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColLeftPanel",  (int)g_colLeftPanel,  g_iniPath);
     g_colRightPanel = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColRightPanel", (int)g_colRightPanel, g_iniPath);
+    g_colSurface    = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColSurface",    (int)g_colSurface,    g_iniPath);
     g_colWell       = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColWell",       (int)g_colWell,       g_iniPath);
+    g_colBorder     = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColBorder",     (int)g_colBorder,     g_iniPath);
     g_colCyan       = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColCyan",       (int)g_colCyan,       g_iniPath);
+    g_colBlue       = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColBlue",       (int)g_colBlue,       g_iniPath);
     g_colGreen      = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColGreen",      (int)g_colGreen,      g_iniPath);
+    g_colText       = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColText",       (int)g_colText,       g_iniPath);
+    g_colMuted      = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColMuted",      (int)g_colMuted,      g_iniPath);
 }
 
 static void free_rows(void) {
@@ -317,7 +391,7 @@ static void set_removed_parsed(int idx, bool rem) {
     g_removedParsed[idx] = rem;
 }
 
-static void add_row(const wchar_t *raw, const wchar_t *finalName, bool isEdited, bool isExtra) {
+static void add_row(const wchar_t *raw, const wchar_t *finalName, int parsedIdx, bool isEdited, bool isExtra) {
     if (g_rowCount >= g_rowCap) {
         int nextCap = g_rowCap == 0 ? 32 : g_rowCap * 2;
         FolderRow *next = (FolderRow *)realloc(g_rows, nextCap * sizeof(FolderRow));
@@ -327,6 +401,7 @@ static void add_row(const wchar_t *raw, const wchar_t *finalName, bool isEdited,
     }
     g_rows[g_rowCount].raw = wdup(raw);
     g_rows[g_rowCount].finalName = wdup(finalName);
+    g_rows[g_rowCount].parsedIdx = parsedIdx;
     g_rows[g_rowCount].isEdited = isEdited;
     g_rows[g_rowCount].isExtra = isExtra;
     g_rowCount++;
@@ -584,22 +659,54 @@ static void update_target_path_label(void) {
     SetWindowTextW(g_lblNumPreview, hint);
 }
 
+static void join_base_and_rel(const wchar_t *base, size_t baseLen, const wchar_t *rel,
+                              wchar_t *out, size_t outCap) {
+    if (baseLen > 0 && base[baseLen - 1] == L'\\') {
+        _snwprintf(out, outCap - 1, L"%ls%ls", base, rel);
+    } else {
+        _snwprintf(out, outCap - 1, L"%ls\\%ls", base, rel);
+    }
+    out[outCap - 1] = L'\0';
+}
+
+static bool detect_use_comma(const wchar_t *trimmed, int delimIdx) {
+    if (delimIdx == 2) return true;
+    if (delimIdx != 0 || !trimmed || !*trimmed) return false;
+    if (!wcschr(trimmed, L',')) return false;
+
+    int lineCount = 0;
+    int commaLines = 0;
+    wchar_t *scan = wdup(trimmed);
+    if (!scan) return false;
+    wchar_t *ctx = scan;
+    wchar_t *line = next_token(&ctx, L"\r\n");
+    while (line) {
+        wchar_t *lt = trim_ws(line);
+        if (*lt) {
+            lineCount++;
+            if (wcschr(lt, L',') != NULL) commaLines++;
+        }
+        line = next_token(&ctx, L"\r\n");
+    }
+    free(scan);
+    return (lineCount <= 2 || commaLines == lineCount);
+}
+
 static void refresh_listview_paths_only(void) {
     update_target_path_label();
     wchar_t base[512];
     get_base_path(base, 512);
+    size_t baseLen = wcslen(base);
 
+    SendMessageW(g_listPreview, WM_SETREDRAW, FALSE, 0);
     for (int i = 0; i < g_rowCount; i++) {
         wchar_t rel[512], full[1024];
         sanitize_relative_path(g_rows[i].finalName, rel, 512);
-        if (base[wcslen(base) - 1] == L'\\') {
-            _snwprintf(full, 1023, L"%ls%ls", base, rel);
-        } else {
-            _snwprintf(full, 1023, L"%ls\\%ls", base, rel);
-        }
-        full[1023] = L'\0';
+        join_base_and_rel(base, baseLen, rel, full, 1024);
         ListView_SetItemText(g_listPreview, i, 2, full);
     }
+    SendMessageW(g_listPreview, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_listPreview, NULL, FALSE);
 }
 
 static void rebuild_preview(void) {
@@ -608,36 +715,13 @@ static void rebuild_preview(void) {
 
     wchar_t *rawAll = get_window_text_alloc(g_editInput);
     wchar_t *trimmed = trim_ws(rawAll);
-
     int delimIdx = (int)SendMessageW(g_cmbDelim, CB_GETCURSEL, 0, 0);
-    bool useComma = false;
-    if (delimIdx == 2) {
-        useComma = true;
-    } else if (delimIdx == 0 && wcslen(trimmed) > 0) {
-        bool hasComma = wcschr(trimmed, L',') != NULL;
-        int lineCount = 0;
-        int commaLines = 0;
-        wchar_t *scan = wdup(trimmed);
-        wchar_t *ctx = scan;
-        wchar_t *line = next_token(&ctx, L"\r\n");
-        while (line) {
-            wchar_t *lt = trim_ws(line);
-            if (wcslen(lt) > 0) {
-                lineCount++;
-                if (wcschr(lt, L',') != NULL) commaLines++;
-            }
-            line = next_token(&ctx, L"\r\n");
-        }
-        free(scan);
-        if (hasComma && (lineCount <= 2 || commaLines == lineCount)) {
-            useComma = true;
-        }
-    }
+    bool useComma = detect_use_comma(trimmed, delimIdx);
 
     int parsedIdx = 0;
     int visibleSeq = 0;
 
-    if (wcslen(trimmed) > 0) {
+    if (*trimmed) {
         wchar_t *ctx = trimmed;
         const wchar_t *seps = useComma ? L",\r\n" : L"\r\n";
         wchar_t *tok = next_token(&ctx, seps);
@@ -649,14 +733,14 @@ static void rebuild_preview(void) {
                 t++;
                 t = trim_ws(t);
             }
-            if (wcslen(t) > 0) {
+            if (*t) {
                 bool isRemoved = (parsedIdx < g_removedParsedCap) ? g_removedParsed[parsedIdx] : false;
                 if (!isRemoved) {
                     wchar_t autoName[512];
                     apply_numbering_to_name(t, visibleSeq, autoName, 512);
                     const wchar_t *overrideVal = (parsedIdx < g_manualOverrideCount) ? g_manualOverrides[parsedIdx] : NULL;
                     const wchar_t *finalName = overrideVal ? overrideVal : autoName;
-                    add_row(t, finalName, overrideVal != NULL, false);
+                    add_row(t, finalName, parsedIdx, overrideVal != NULL, false);
                     visibleSeq++;
                 }
                 parsedIdx++;
@@ -667,18 +751,23 @@ static void rebuild_preview(void) {
     free(rawAll);
 
     for (int i = 0; i < g_extraCount; i++) {
-        add_row(g_extraNames[i], g_extraNames[i], true, true);
+        add_row(g_extraNames[i], g_extraNames[i], i, true, true);
     }
 
     SendMessageW(g_listPreview, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(g_listPreview);
+    if (g_rowCount > 0) {
+        ListView_SetItemCount(g_listPreview, g_rowCount);
+    }
 
     wchar_t base[512];
     get_base_path(base, 512);
+    size_t baseLen = wcslen(base);
 
     for (int i = 0; i < g_rowCount; i++) {
         wchar_t numCol[16];
         _snwprintf(numCol, 15, L"%02d", i + 1);
+        numCol[15] = L'\0';
 
         LVITEMW item = {0};
         item.mask = LVIF_TEXT;
@@ -691,12 +780,7 @@ static void rebuild_preview(void) {
 
         wchar_t rel[512], full[1024];
         sanitize_relative_path(g_rows[i].finalName, rel, 512);
-        if (base[wcslen(base) - 1] == L'\\') {
-            _snwprintf(full, 1023, L"%ls%ls", base, rel);
-        } else {
-            _snwprintf(full, 1023, L"%ls\\%ls", base, rel);
-        }
-        full[1023] = L'\0';
+        join_base_and_rel(base, baseLen, rel, full, 1024);
         ListView_SetItemText(g_listPreview, i, 2, full);
     }
 
@@ -717,10 +801,12 @@ static void rebuild_preview(void) {
 
     wchar_t btnText[64];
     _snwprintf(btnText, 63, L"Створити (%d)", g_rowCount);
+    btnText[63] = L'\0';
     SetWindowTextW(g_btnCreate, btnText);
 
     wchar_t statusText[128];
     _snwprintf(statusText, 127, L"Готово до створення: %d папок", g_rowCount);
+    statusText[127] = L'\0';
     SetWindowTextW(g_lblStatus, statusText);
 
     update_target_path_label();
@@ -808,6 +894,7 @@ static void on_create_folders(void) {
 
     wchar_t base[512];
     get_base_path(base, 512);
+    size_t baseLen = wcslen(base);
 
     if (!create_dir_recursive(base)) {
         MessageBoxW(g_hwndMain, L"Не вдалося створити базову теку. Перевірте права доступу або обраний диск.", L"Помилка", MB_OK | MB_ICONERROR);
@@ -820,14 +907,18 @@ static void on_create_folders(void) {
     for (int i = 0; i < g_rowCount; i++) {
         wchar_t rel[512], full[1024];
         sanitize_relative_path(g_rows[i].finalName, rel, 512);
-        if (base[wcslen(base) - 1] == L'\\') {
-            _snwprintf(full, 1023, L"%ls%ls", base, rel);
-        } else {
-            _snwprintf(full, 1023, L"%ls\\%ls", base, rel);
-        }
-        full[1023] = L'\0';
+        join_base_and_rel(base, baseLen, rel, full, 1024);
 
-        if (create_dir_recursive(full)) {
+        bool dirOk = false;
+        if (wcschr(rel, L'\\') == NULL) {
+            if (CreateDirectoryW(full, NULL) || GetLastError() == ERROR_ALREADY_EXISTS) {
+                dirOk = true;
+            }
+        } else {
+            dirOk = create_dir_recursive(full);
+        }
+
+        if (dirOk) {
             created++;
         } else {
             failed++;
@@ -841,15 +932,19 @@ static void on_create_folders(void) {
     wchar_t status[256];
     if (failed == 0) {
         _snwprintf(status, 255, L"Успішно створено %d папок у %ls", created, base);
+        status[255] = L'\0';
         SetWindowTextW(g_lblStatus, status);
         wchar_t msg[700];
         _snwprintf(msg, 699, L"Успішно створено %d папок у:\n%ls", created, base);
+        msg[699] = L'\0';
         MessageBoxW(g_hwndMain, msg, L"FolderCreator — Готово", MB_OK | MB_ICONINFORMATION);
     } else {
         _snwprintf(status, 255, L"Створено %d папок, помилок: %d", created, failed);
+        status[255] = L'\0';
         SetWindowTextW(g_lblStatus, status);
         wchar_t msg[700];
         _snwprintf(msg, 699, L"Створено %d папок, але %d не вдалося створити.\nШлях: %ls", created, failed, base);
+        msg[699] = L'\0';
         MessageBoxW(g_hwndMain, msg, L"FolderCreator — Завершено з попередженнями", MB_OK | MB_ICONWARNING);
     }
 }
@@ -857,49 +952,14 @@ static void on_create_folders(void) {
 static void apply_edited_row_name(int rowIdx, const wchar_t *newName) {
     if (rowIdx < 0 || rowIdx >= g_rowCount) return;
 
-    int extraStart = g_rowCount - g_extraCount;
-    if (rowIdx >= extraStart) {
-        int eIdx = rowIdx - extraStart;
-        free(g_extraNames[eIdx]);
-        g_extraNames[eIdx] = wdup(newName);
+    if (g_rows[rowIdx].isExtra) {
+        int eIdx = g_rows[rowIdx].parsedIdx;
+        if (eIdx >= 0 && eIdx < g_extraCount) {
+            free(g_extraNames[eIdx]);
+            g_extraNames[eIdx] = wdup(newName);
+        }
     } else {
-        wchar_t *rawAll = get_window_text_alloc(g_editInput);
-        wchar_t *trimmed = trim_ws(rawAll);
-        int delimIdx = (int)SendMessageW(g_cmbDelim, CB_GETCURSEL, 0, 0);
-        bool useComma = (delimIdx == 2);
-        if (delimIdx == 0 && wcschr(trimmed, L',') != NULL) {
-            int lineCount = 0, commaLines = 0;
-            wchar_t *scan = wdup(trimmed), *ctx2 = scan, *ln = next_token(&ctx2, L"\r\n");
-            while (ln) {
-                wchar_t *lt = trim_ws(ln);
-                if (wcslen(lt) > 0) {
-                    lineCount++;
-                    if (wcschr(lt, L',')) commaLines++;
-                }
-                ln = next_token(&ctx2, L"\r\n");
-            }
-            free(scan);
-            if (lineCount <= 2 || commaLines == lineCount) useComma = true;
-        }
-        int parsedIdx = 0, visibleIdx = 0;
-        wchar_t *ctx = trimmed;
-        wchar_t *tok = next_token(&ctx, useComma ? L",\r\n" : L"\r\n");
-        while (tok) {
-            wchar_t *t = trim_ws(tok);
-            if (wcslen(t) > 0) {
-                bool isRem = (parsedIdx < g_removedParsedCap) ? g_removedParsed[parsedIdx] : false;
-                if (!isRem) {
-                    if (visibleIdx == rowIdx) {
-                        set_manual_override(parsedIdx, newName);
-                        break;
-                    }
-                    visibleIdx++;
-                }
-                parsedIdx++;
-            }
-            tok = next_token(&ctx, useComma ? L",\r\n" : L"\r\n");
-        }
-        free(rawAll);
+        set_manual_override(g_rows[rowIdx].parsedIdx, newName);
     }
 
     free(g_rows[rowIdx].finalName);
@@ -911,63 +971,23 @@ static void apply_edited_row_name(int rowIdx, const wchar_t *newName) {
     wchar_t base[512], rel[512], full[1024];
     get_base_path(base, 512);
     sanitize_relative_path(g_rows[rowIdx].finalName, rel, 512);
-    if (base[wcslen(base) - 1] == L'\\') {
-        _snwprintf(full, 1023, L"%ls%ls", base, rel);
-    } else {
-        _snwprintf(full, 1023, L"%ls\\%ls", base, rel);
-    }
-    full[1023] = L'\0';
+    join_base_and_rel(base, wcslen(base), rel, full, 1024);
     ListView_SetItemText(g_listPreview, rowIdx, 2, full);
 }
 
 static void delete_selected_row(void) {
     if (g_selectedRow < 0 || g_selectedRow >= g_rowCount) return;
-    int extraStart = g_rowCount - g_extraCount;
-    if (g_selectedRow >= extraStart) {
-        int eIdx = g_selectedRow - extraStart;
-        free(g_extraNames[eIdx]);
-        for (int i = eIdx; i < g_extraCount - 1; i++) {
-            g_extraNames[i] = g_extraNames[i + 1];
+    if (g_rows[g_selectedRow].isExtra) {
+        int eIdx = g_rows[g_selectedRow].parsedIdx;
+        if (eIdx >= 0 && eIdx < g_extraCount) {
+            free(g_extraNames[eIdx]);
+            for (int i = eIdx; i < g_extraCount - 1; i++) {
+                g_extraNames[i] = g_extraNames[i + 1];
+            }
+            g_extraCount--;
         }
-        g_extraCount--;
     } else {
-        wchar_t *rawAll = get_window_text_alloc(g_editInput);
-        wchar_t *trimmed = trim_ws(rawAll);
-        int delimIdx = (int)SendMessageW(g_cmbDelim, CB_GETCURSEL, 0, 0);
-        bool useComma = (delimIdx == 2);
-        if (delimIdx == 0 && wcschr(trimmed, L',') != NULL) {
-            int lineCount = 0, commaLines = 0;
-            wchar_t *scan = wdup(trimmed), *ctx2 = scan, *ln = next_token(&ctx2, L"\r\n");
-            while (ln) {
-                wchar_t *lt = trim_ws(ln);
-                if (wcslen(lt) > 0) {
-                    lineCount++;
-                    if (wcschr(lt, L',')) commaLines++;
-                }
-                ln = next_token(&ctx2, L"\r\n");
-            }
-            free(scan);
-            if (lineCount <= 2 || commaLines == lineCount) useComma = true;
-        }
-        int parsedIdx = 0, visibleIdx = 0;
-        wchar_t *ctx = trimmed;
-        wchar_t *tok = next_token(&ctx, useComma ? L",\r\n" : L"\r\n");
-        while (tok) {
-            wchar_t *t = trim_ws(tok);
-            if (wcslen(t) > 0) {
-                bool isRem = (parsedIdx < g_removedParsedCap) ? g_removedParsed[parsedIdx] : false;
-                if (!isRem) {
-                    if (visibleIdx == g_selectedRow) {
-                        set_removed_parsed(parsedIdx, true);
-                        break;
-                    }
-                    visibleIdx++;
-                }
-                parsedIdx++;
-            }
-            tok = next_token(&ctx, useComma ? L",\r\n" : L"\r\n");
-        }
-        free(rawAll);
+        set_removed_parsed(g_rows[g_selectedRow].parsedIdx, true);
     }
     rebuild_preview();
 }
@@ -1101,11 +1121,8 @@ static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
     bool isPressed = (dis->itemState & ODS_SELECTED) != 0;
 
     COLORREF bg = isCreate ? g_colGreen : g_colSurface;
-    if (dis->CtlID == IDC_BTN_SETTINGS) {
-        bg = RGB(30, 40, 54);
-    }
-    if (isPressed) bg = isCreate ? RGB(78, 142, 36) : g_colBorder;
-    if (isDisabled) bg = RGB(28, 38, 50);
+    if (isPressed) bg = isCreate ? (g_themeMode == 0 ? RGB(78, 142, 36) : RGB(13, 104, 48)) : g_colBorder;
+    if (isDisabled) bg = (g_themeMode == 0) ? RGB(28, 38, 50) : RGB(229, 231, 235);
 
     COLORREF fg = isCreate ? RGB(255, 255, 255) : g_colCyan;
     if (dis->CtlID == IDC_BTN_CLEAR || dis->CtlID == IDC_BTN_RESET_EDITS || dis->CtlID == IDC_BTN_DEL_ROW) {
@@ -1114,7 +1131,7 @@ static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
     if (dis->CtlID == IDC_BTN_SETTINGS) {
         fg = g_colText;
     }
-    if (isDisabled) fg = RGB(95, 105, 118);
+    if (isDisabled) fg = (g_themeMode == 0) ? RGB(95, 105, 118) : RGB(148, 163, 184);
 
     HBRUSH hbr = CreateSolidBrush(bg);
     FillRect(dis->hDC, &dis->rcItem, hbr);
@@ -1138,13 +1155,13 @@ static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
     SelectObject(dis->hDC, oldFont);
 }
 
-static void enable_dark_titlebar(HWND hwnd) {
+static void enable_dark_titlebar(HWND hwnd, BOOL useDark) {
+    if (!hwnd || !IsWindow(hwnd)) return;
     HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
     if (dwm) {
         typedef HRESULT (WINAPI *PFN_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
         PFN_DwmSetWindowAttribute fn = (PFN_DwmSetWindowAttribute)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
         if (fn) {
-            BOOL useDark = TRUE;
             if (FAILED(fn(hwnd, 20, &useDark, sizeof(useDark)))) {
                 fn(hwnd, 19, &useDark, sizeof(useDark));
             }
@@ -1219,10 +1236,16 @@ static void apply_fonts_to_all(void) {
 static void apply_theme_and_relayout(void) {
     rebuild_fonts_and_brushes();
     apply_fonts_to_all();
+    BOOL useDarkTitle = (g_themeMode == 0) ? TRUE : FALSE;
+    enable_dark_titlebar(g_hwndMain, useDarkTitle);
     RECT rc;
     GetClientRect(g_hwndMain, &rc);
     layout_controls(rc.right - rc.left, rc.bottom - rc.top);
-    InvalidateRect(g_hwndMain, NULL, TRUE);
+    RedrawWindow(g_hwndMain, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    if (s_hwndSettings && IsWindow(s_hwndSettings)) {
+        enable_dark_titlebar(s_hwndSettings, useDarkTitle);
+        RedrawWindow(s_hwndSettings, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    }
 }
 
 // Color Picker helper for Settings Modal
@@ -1246,10 +1269,13 @@ static bool pick_color_dialog(HWND owner, COLORREF *col) {
 }
 
 // =========================================================================
-// GITHUB UPDATE ENGINE (LOCKED TO OFFICIAL REPO - NO USER REPO SELECTION)
+// GITHUB UPDATE ENGINE (LOCKED TO OFFICIAL REPOS - NO USER REPO SELECTION)
 // =========================================================================
+#ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+#define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
+#endif
 #ifndef WINHTTP_OPTION_SECURE_PROTOCOLS
-#define WINHTTP_OPTION_SECURE_PROTOCOLS 77
+#define WINHTTP_OPTION_SECURE_PROTOCOLS 84
 #endif
 #ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2
 #define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 0x00000800
@@ -1267,8 +1293,14 @@ static bool pick_color_dialog(HWND owner, COLORREF *col) {
 #define WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS 2
 #endif
 
+static const wchar_t *kOfficialGhRepos[] = {
+    OFFICIAL_GH_REPO,
+    L"ArtemNaherniuk/FolderCreator"
+};
+
 static wchar_t g_remoteReleaseUrl[512] = L"";
 static wchar_t g_remoteExeUrl[512] = L"";
+static wchar_t g_remoteFallbackExeUrl[512] = L"";
 static bool    g_hasNewerUpdate = false;
 static wchar_t g_startupUpdateBanner[256] = L"";
 
@@ -1279,6 +1311,7 @@ typedef struct {
     wchar_t status[512];
     wchar_t releaseUrl[512];
     wchar_t exeUrl[512];
+    wchar_t fallbackExeUrl[512];
 } ManualUpdateResult;
 
 typedef struct {
@@ -1289,6 +1322,7 @@ typedef struct {
 typedef struct {
     HWND settingsHwnd;
     wchar_t exeUrl[512];
+    wchar_t fallbackExeUrl[512];
 } ApplyThreadParam;
 
 static bool winhttp_fetch_once(DWORD accessType, const wchar_t *host, INTERNET_PORT port,
@@ -1305,7 +1339,7 @@ static bool winhttp_fetch_once(DWORD accessType, const wchar_t *host, INTERNET_P
                                      accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return false;
 
-    WinHttpSetTimeouts(hSession, 8000, 10000, 10000, 30000);
+    WinHttpSetTimeouts(hSession, 5000, 6000, 6000, 18000);
 
     DWORD protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
     if (!WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos))) {
@@ -1333,7 +1367,7 @@ static bool winhttp_fetch_once(DWORD accessType, const wchar_t *host, INTERNET_P
 
     if (acceptHdr && acceptHdr[0]) {
         wchar_t hdr[256];
-        _snwprintf(hdr, 255, L"Accept: %ls\r\n", acceptHdr);
+        _snwprintf(hdr, 255, L"Accept: %ls\r\nCache-Control: no-cache\r\n", acceptHdr);
         hdr[255] = L'\0';
         WinHttpAddRequestHeaders(hRequest, hdr, -1L, WINHTTP_ADDREQ_FLAG_ADD);
     }
@@ -1406,6 +1440,10 @@ static bool winhttp_get_buf(const wchar_t *host, INTERNET_PORT port, const wchar
                             bool followRedirects, DWORD *outStatusCode,
                             char **outBuf, DWORD *outLen,
                             wchar_t *outLocation, size_t locCap) {
+    if (winhttp_fetch_once(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, host, port, path, useSsl, acceptHdr,
+                           followRedirects, outStatusCode, outBuf, outLen, outLocation, locCap)) {
+        return true;
+    }
     if (winhttp_fetch_once(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, host, port, path, useSsl, acceptHdr,
                            followRedirects, outStatusCode, outBuf, outLen, outLocation, locCap)) {
         return true;
@@ -1522,92 +1560,228 @@ static void extract_exe_asset_url(const char *json, char *outUrl, size_t cap) {
     }
 }
 
-static bool check_github_release(wchar_t *outStatus, size_t outCap, wchar_t *outUrl, size_t urlCap,
-                                 wchar_t *outExeUrl, size_t exeCap, bool *outHasNewer) {
-    outUrl[0] = L'\0';
-    if (outExeUrl && exeCap > 0) outExeUrl[0] = L'\0';
-    if (outHasNewer) *outHasNewer = false;
+static void extract_tag_from_location(const wchar_t *loc, char *tagUtf8, size_t tagCap) {
+    if (!loc || !loc[0] || !tagUtf8 || tagCap == 0) return;
+    const wchar_t *tagPos = wcsstr(loc, L"/releases/tag/");
+    if (!tagPos) return;
+    tagPos += 14;
+    wchar_t tagTmp[128] = L"";
+    size_t ti = 0;
+    while (tagPos[ti] && tagPos[ti] != L'?' && tagPos[ti] != L'#' && tagPos[ti] != L'/' && ti < 127) {
+        tagTmp[ti] = tagPos[ti];
+        ti++;
+    }
+    tagTmp[ti] = L'\0';
+    if (tagTmp[0]) {
+        WideCharToMultiByte(CP_UTF8, 0, tagTmp, -1, tagUtf8, (int)tagCap - 1, NULL, NULL);
+        tagUtf8[tagCap - 1] = '\0';
+    }
+}
 
-    char tagUtf8[128] = "";
-    char urlUtf8[512] = "";
-    char exeUtf8[512] = "";
-    bool anyNetworkOk = false;
+static void extract_tag_from_tags_html(const char *html, const char *repoUtf8, char *tagUtf8, size_t tagCap) {
+    if (!html || !repoUtf8 || !tagUtf8 || tagCap == 0) return;
+    char needle[320];
+    _snprintf(needle, sizeof(needle) - 1, "/%s/releases/tag/", repoUtf8);
+    needle[sizeof(needle) - 1] = '\0';
+    const char *pos = strstr(html, needle);
+    if (!pos) return;
+    pos += strlen(needle);
+    size_t i = 0;
+    while (pos[i] && pos[i] != '"' && pos[i] != '\'' && pos[i] != '?' && pos[i] != '#' &&
+           pos[i] != '<' && pos[i] != '/' && i + 1 < tagCap) {
+        tagUtf8[i] = pos[i];
+        i++;
+    }
+    tagUtf8[i] = '\0';
+}
+
+static void resolve_url_against_host(const char *rawUrl, const wchar_t *host, wchar_t *outW, size_t outCap) {
+    if (!rawUrl || !rawUrl[0] || !outW || outCap == 0) return;
+    if (rawUrl[0] == '/') {
+        wchar_t relW[512] = L"";
+        MultiByteToWideChar(CP_UTF8, 0, rawUrl, -1, relW, 511);
+        relW[511] = L'\0';
+        _snwprintf(outW, outCap - 1, L"https://%ls%ls", host, relW);
+    } else {
+        MultiByteToWideChar(CP_UTF8, 0, rawUrl, -1, outW, (int)outCap - 1);
+    }
+    outW[outCap - 1] = L'\0';
+}
+
+static bool try_check_gh_repo(const wchar_t *repoW,
+                              char *tagUtf8, size_t tagCap,
+                              char *urlUtf8, size_t urlCap,
+                              char *exeUtf8, size_t exeCap,
+                              char *fallbackExeUtf8, size_t fallbackCap,
+                              bool *outRepoExists, bool *outAnyNet) {
+    tagUtf8[0] = '\0';
+    urlUtf8[0] = '\0';
+    exeUtf8[0] = '\0';
+    fallbackExeUtf8[0] = '\0';
+    *outRepoExists = false;
 
     char repoUtf8[256] = "";
-    WideCharToMultiByte(CP_UTF8, 0, OFFICIAL_GH_REPO, -1, repoUtf8, sizeof(repoUtf8) - 1, NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, repoW, -1, repoUtf8, sizeof(repoUtf8) - 1, NULL, NULL);
+    repoUtf8[sizeof(repoUtf8) - 1] = '\0';
 
-    wchar_t path[384];
+    static const wchar_t *branches[] = { L"main", L"master" };
+    static const wchar_t *manifestPaths[] = { L"public/version.json", L"version.json" };
+
+    wchar_t path[512];
     DWORD code = 0, len = 0;
     char *body = NULL;
 
-    // 1) Primary (zero rate limit): raw.githubusercontent.com/<repo>/main/public/version.json
-    _snwprintf(path, 383, L"/%ls/main/public/version.json", OFFICIAL_GH_REPO);
-    path[383] = L'\0';
-    if (winhttp_get_buf(L"raw.githubusercontent.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
-                        L"application/json", true, &code, &body, &len, NULL, 0)) {
-        anyNetworkOk = true;
-        if (code == 200 && body) {
-            if (!extract_json_string(body, "tag", tagUtf8, sizeof(tagUtf8))) {
-                extract_json_string(body, "version", tagUtf8, sizeof(tagUtf8));
+    // 1) Primary (zero rate limit): raw.githubusercontent.com/<repo>/{main,master}/{public/version.json,version.json}
+    const wchar_t *foundBranch = L"main";
+    for (int b = 0; b < 2 && !tagUtf8[0]; b++) {
+        for (int p = 0; p < 2 && !tagUtf8[0]; p++) {
+            _snwprintf(path, 511, L"/%ls/%ls/%ls", repoW, branches[b], manifestPaths[p]);
+            path[511] = L'\0';
+            body = NULL;
+            if (winhttp_get_buf(L"raw.githubusercontent.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                                L"application/json", true, &code, &body, &len, NULL, 0)) {
+                *outAnyNet = true;
+                if (code == 200 && body) {
+                    if (!extract_json_string(body, "tag", tagUtf8, tagCap)) {
+                        extract_json_string(body, "version", tagUtf8, tagCap);
+                    }
+                    extract_json_string(body, "exeUrl", exeUtf8, exeCap);
+                    if (tagUtf8[0]) {
+                        *outRepoExists = true;
+                        foundBranch = branches[b];
+                        _snprintf(fallbackExeUtf8, fallbackCap - 1,
+                                  "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
+                                  repoUtf8, foundBranch);
+                        fallbackExeUtf8[fallbackCap - 1] = '\0';
+                    }
+                }
+                free(body);
             }
-            extract_json_string(body, "exeUrl", exeUtf8, sizeof(exeUtf8));
         }
-        free(body);
     }
 
     // 2) Secondary (zero API rate limit): github.com/<repo>/releases/latest redirect Location header
     if (!tagUtf8[0]) {
         wchar_t loc[512] = L"";
-        _snwprintf(path, 383, L"/%ls/releases/latest", OFFICIAL_GH_REPO);
-        path[383] = L'\0';
+        _snwprintf(path, 511, L"/%ls/releases/latest", repoW);
+        path[511] = L'\0';
         body = NULL;
         if (winhttp_get_buf(L"github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
                             L"text/html", false, &code, &body, &len, loc, 512)) {
-            anyNetworkOk = true;
+            *outAnyNet = true;
             free(body);
+            if (code >= 200 && code < 400) *outRepoExists = true;
             if ((code == 301 || code == 302 || code == 307 || code == 308) && loc[0]) {
-                const wchar_t *tagPos = wcsstr(loc, L"/releases/tag/");
-                if (tagPos) {
-                    tagPos += 14;
-                    wchar_t tagTmp[128] = L"";
-                    size_t ti = 0;
-                    while (tagPos[ti] && tagPos[ti] != L'?' && tagPos[ti] != L'#' && tagPos[ti] != L'/' && ti < 127) {
-                        tagTmp[ti] = tagPos[ti];
-                        ti++;
-                    }
-                    tagTmp[ti] = L'\0';
-                    if (tagTmp[0]) {
-                        WideCharToMultiByte(CP_UTF8, 0, tagTmp, -1, tagUtf8, sizeof(tagUtf8) - 1, NULL, NULL);
-                        WideCharToMultiByte(CP_UTF8, 0, loc, -1, urlUtf8, sizeof(urlUtf8) - 1, NULL, NULL);
-                        _snprintf(exeUtf8, sizeof(exeUtf8) - 1,
-                                  "https://github.com/%s/releases/download/%s/FolderCreator.exe",
-                                  repoUtf8, tagUtf8);
-                        exeUtf8[sizeof(exeUtf8) - 1] = '\0';
-                    }
+                extract_tag_from_location(loc, tagUtf8, tagCap);
+                if (tagUtf8[0]) {
+                    WideCharToMultiByte(CP_UTF8, 0, loc, -1, urlUtf8, (int)urlCap - 1, NULL, NULL);
+                    urlUtf8[urlCap - 1] = '\0';
                 }
             }
         }
     }
 
-    // 3) Optional enrichment from GitHub Releases API (skipped cleanly if rate-limited with 403)
-    if (!tagUtf8[0] || !exeUtf8[0]) {
-        _snwprintf(path, 383, L"/repos/%ls/releases/latest", OFFICIAL_GH_REPO);
-        path[383] = L'\0';
+    // 3) Tertiary (zero API rate limit): github.com/<repo>/tags HTML scan
+    if (!tagUtf8[0]) {
+        _snwprintf(path, 511, L"/%ls/tags", repoW);
+        path[511] = L'\0';
         body = NULL;
-        if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
-                            L"application/vnd.github+json", true, &code, &body, &len, NULL, 0)) {
-            anyNetworkOk = true;
+        if (winhttp_get_buf(L"github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                            L"text/html", true, &code, &body, &len, NULL, 0)) {
+            *outAnyNet = true;
             if (code == 200 && body) {
-                if (!tagUtf8[0]) {
-                    if (!extract_json_string(body, "tag_name", tagUtf8, sizeof(tagUtf8))) {
-                        extract_json_string(body, "name", tagUtf8, sizeof(tagUtf8));
-                    }
-                }
-                if (!urlUtf8[0]) extract_json_string(body, "html_url", urlUtf8, sizeof(urlUtf8));
-                extract_exe_asset_url(body, exeUtf8, sizeof(exeUtf8));
+                *outRepoExists = true;
+                extract_tag_from_tags_html(body, repoUtf8, tagUtf8, tagCap);
             }
             free(body);
         }
+    }
+
+    // 4) Optional GitHub API enrichment ONLY if tag not found yet or exact asset URL needed
+    if (!tagUtf8[0] || !exeUtf8[0]) {
+        _snwprintf(path, 511, L"/repos/%ls/releases/latest", repoW);
+        path[511] = L'\0';
+        body = NULL;
+        if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                            L"application/vnd.github+json", true, &code, &body, &len, NULL, 0)) {
+            *outAnyNet = true;
+            if (code == 200 && body) {
+                *outRepoExists = true;
+                if (!tagUtf8[0]) {
+                    if (!extract_json_string(body, "tag_name", tagUtf8, tagCap)) {
+                        extract_json_string(body, "name", tagUtf8, tagCap);
+                    }
+                }
+                if (!urlUtf8[0]) extract_json_string(body, "html_url", urlUtf8, urlCap);
+                extract_exe_asset_url(body, exeUtf8, exeCap);
+            }
+            free(body);
+        }
+    }
+
+    if (tagUtf8[0]) {
+        if (!exeUtf8[0]) {
+            const char *prefix = (tagUtf8[0] == 'v' || tagUtf8[0] == 'V') ? "" : "v";
+            _snprintf(exeUtf8, exeCap - 1,
+                      "https://github.com/%s/releases/download/%s%s/FolderCreator.exe",
+                      repoUtf8, prefix, tagUtf8);
+            exeUtf8[exeCap - 1] = '\0';
+        }
+        if (!fallbackExeUtf8[0]) {
+            _snprintf(fallbackExeUtf8, fallbackCap - 1,
+                      "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
+                      repoUtf8, foundBranch);
+            fallbackExeUtf8[fallbackCap - 1] = '\0';
+        }
+        return true;
+    }
+
+    // Check if the repo exists at all (200 vs 404) so diagnostics are accurate
+    if (!*outRepoExists) {
+        _snwprintf(path, 511, L"/%ls", repoW);
+        path[511] = L'\0';
+        body = NULL;
+        if (winhttp_get_buf(L"github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                            L"text/html", true, &code, &body, &len, NULL, 0)) {
+            *outAnyNet = true;
+            free(body);
+            if (code == 200) *outRepoExists = true;
+        }
+    }
+
+    return false;
+}
+
+static bool check_github_release(wchar_t *outStatus, size_t outCap,
+                                 wchar_t *outUrl, size_t urlCap,
+                                 wchar_t *outExeUrl, size_t exeCap,
+                                 wchar_t *outFallbackExeUrl, size_t fallbackCap,
+                                 bool *outHasNewer) {
+    outUrl[0] = L'\0';
+    if (outExeUrl && exeCap > 0) outExeUrl[0] = L'\0';
+    if (outFallbackExeUrl && fallbackCap > 0) outFallbackExeUrl[0] = L'\0';
+    if (outHasNewer) *outHasNewer = false;
+
+    bool anyNetworkOk = false;
+    bool anyRepoExists = false;
+
+    char tagUtf8[128] = "";
+    char urlUtf8[512] = "";
+    char exeUtf8[512] = "";
+    char fallbackUtf8[512] = "";
+    const wchar_t *matchedRepo = OFFICIAL_GH_REPO;
+
+    int repoCount = (int)(sizeof(kOfficialGhRepos) / sizeof(kOfficialGhRepos[0]));
+    for (int i = 0; i < repoCount; i++) {
+        bool repoExists = false;
+        if (try_check_gh_repo(kOfficialGhRepos[i], tagUtf8, sizeof(tagUtf8),
+                              urlUtf8, sizeof(urlUtf8), exeUtf8, sizeof(exeUtf8),
+                              fallbackUtf8, sizeof(fallbackUtf8), &repoExists, &anyNetworkOk)) {
+            matchedRepo = kOfficialGhRepos[i];
+            anyRepoExists = true;
+            break;
+        }
+        if (repoExists) anyRepoExists = true;
     }
 
     if (tagUtf8[0]) {
@@ -1616,21 +1790,17 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap, wchar_t *out
         if (urlUtf8[0]) {
             MultiByteToWideChar(CP_UTF8, 0, urlUtf8, -1, outUrl, (int)urlCap - 1);
         } else {
-            _snwprintf(outUrl, urlCap - 1, L"https://github.com/%ls/releases", OFFICIAL_GH_REPO);
+            _snwprintf(outUrl, urlCap - 1, L"https://github.com/%ls/releases", matchedRepo);
         }
         outUrl[urlCap - 1] = L'\0';
-
-        if (!exeUtf8[0]) {
-            const char *prefix = (tagUtf8[0] == 'v' || tagUtf8[0] == 'V') ? "" : "v";
-            _snprintf(exeUtf8, sizeof(exeUtf8) - 1,
-                      "https://github.com/%s/releases/download/%s%s/FolderCreator.exe",
-                      repoUtf8, prefix, tagUtf8);
-            exeUtf8[sizeof(exeUtf8) - 1] = '\0';
-        }
 
         if (exeUtf8[0] && outExeUrl && exeCap > 0) {
             MultiByteToWideChar(CP_UTF8, 0, exeUtf8, -1, outExeUrl, (int)exeCap - 1);
             outExeUrl[exeCap - 1] = L'\0';
+        }
+        if (fallbackUtf8[0] && outFallbackExeUrl && fallbackCap > 0) {
+            MultiByteToWideChar(CP_UTF8, 0, fallbackUtf8, -1, outFallbackExeUrl, (int)fallbackCap - 1);
+            outFallbackExeUrl[fallbackCap - 1] = L'\0';
         }
 
         const wchar_t *cleanTag = (tagW[0] == L'v' || tagW[0] == L'V') ? tagW + 1 : tagW;
@@ -1646,7 +1816,49 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap, wchar_t *out
         return true;
     }
 
-    // 4) Non-API repository check on github.com (never triggers 403 rate limit)
+    // 5) Hosted live release manifest fallback (/version.json on published app domain)
+    DWORD code = 0, len = 0;
+    char *body = NULL;
+    if (winhttp_get_buf(SHARED_APP_HOST, INTERNET_DEFAULT_HTTPS_PORT, L"/version.json", true,
+                        L"application/json", true, &code, &body, &len, NULL, 0)) {
+        anyNetworkOk = true;
+        if (code == 200 && body) {
+            if (!extract_json_string(body, "tag", tagUtf8, sizeof(tagUtf8))) {
+                extract_json_string(body, "version", tagUtf8, sizeof(tagUtf8));
+            }
+            if (!extract_json_string(body, "exeUrl", exeUtf8, sizeof(exeUtf8))) {
+                extract_json_string(body, "url", exeUtf8, sizeof(exeUtf8));
+            }
+            if (tagUtf8[0]) {
+                free(body);
+                wchar_t tagW[128] = L"";
+                MultiByteToWideChar(CP_UTF8, 0, tagUtf8, -1, tagW, 127);
+                _snwprintf(outUrl, urlCap - 1, L"https://%ls/", SHARED_APP_HOST);
+                outUrl[urlCap - 1] = L'\0';
+                if (outExeUrl && exeCap > 0) {
+                    resolve_url_against_host(exeUtf8[0] ? exeUtf8 : "/FolderCreator.exe", SHARED_APP_HOST, outExeUrl, exeCap);
+                }
+                if (outFallbackExeUrl && fallbackCap > 0) {
+                    _snwprintf(outFallbackExeUrl, fallbackCap - 1, L"https://%ls/FolderCreator.exe", SHARED_APP_HOST);
+                    outFallbackExeUrl[fallbackCap - 1] = L'\0';
+                }
+
+                const wchar_t *cleanTag = (tagW[0] == L'v' || tagW[0] == L'V') ? tagW + 1 : tagW;
+                int cmp = compare_semver_w(cleanTag, APP_VERSION);
+                if (cmp > 0) {
+                    if (outHasNewer) *outHasNewer = true;
+                    _snwprintf(outStatus, outCap - 1, L"Знайдено нову версію: v%ls (поточна: v%ls)", cleanTag, APP_VERSION);
+                } else {
+                    if (outHasNewer) *outHasNewer = false;
+                    _snwprintf(outStatus, outCap - 1, L"У вас встановлена актуальна версія: v%ls", APP_VERSION);
+                }
+                outStatus[outCap - 1] = L'\0';
+                return true;
+            }
+        }
+        free(body);
+    }
+
     _snwprintf(outUrl, urlCap - 1, L"https://github.com/%ls/releases", OFFICIAL_GH_REPO);
     outUrl[urlCap - 1] = L'\0';
 
@@ -1656,37 +1868,37 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap, wchar_t *out
         return false;
     }
 
-    _snwprintf(path, 383, L"/%ls", OFFICIAL_GH_REPO);
-    path[383] = L'\0';
-    body = NULL;
-    if (winhttp_get_buf(L"github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
-                        L"text/html", true, &code, &body, &len, NULL, 0)) {
-        free(body);
-        if (code == 200) {
-            _snwprintf(outStatus, outCap - 1, L"У вас актуальна версія: v%ls (нових релізів ще не опубліковано).", APP_VERSION);
-            outStatus[outCap - 1] = L'\0';
-            return true;
-        }
-        if (code == 404) {
-            _snwprintf(outStatus, outCap - 1, L"У вас локальна версія v%ls (віддалених релізів ще не опубліковано).", APP_VERSION);
-            outStatus[outCap - 1] = L'\0';
-            return true;
-        }
+    if (anyRepoExists) {
+        _snwprintf(outStatus, outCap - 1, L"У вас актуальна версія: v%ls (нових релізів ще не опубліковано).", APP_VERSION);
+    } else {
+        _snwprintf(outStatus, outCap - 1, L"Локальна версія v%ls. Публічний репозиторій оновлень ще не створено.", APP_VERSION);
     }
-
-    _snwprintf(outStatus, outCap - 1, L"У вас встановлена версія v%ls. Не вдалося звʼязатися із сервером оновлень.", APP_VERSION);
     outStatus[outCap - 1] = L'\0';
-    return false;
+    return true;
 }
 
-static bool prepare_exe_update_bat(const wchar_t *exeUrl, wchar_t *outBatPath, size_t batCap) {
+static bool prepare_exe_update_bat(const wchar_t *exeUrl, const wchar_t *fallbackExeUrl,
+                                   wchar_t *outBatPath, size_t batCap) {
     if (!exeUrl || !exeUrl[0] || !outBatPath || batCap == 0) return false;
     outBatPath[0] = L'\0';
 
     DWORD code = 0, len = 0;
     char *exeBuf = NULL;
-    if (!winhttp_get_url(exeUrl, L"application/octet-stream", &code, &exeBuf, &len) ||
-        code != 200 || !exeBuf || len < 4096 || exeBuf[0] != 'M' || exeBuf[1] != 'Z') {
+    bool gotValidExe = false;
+
+    if (winhttp_get_url(exeUrl, L"application/octet-stream", &code, &exeBuf, &len) &&
+        code == 200 && exeBuf && len >= 4096 && exeBuf[0] == 'M' && exeBuf[1] == 'Z') {
+        gotValidExe = true;
+    } else if (fallbackExeUrl && fallbackExeUrl[0] && _wcsicmp(exeUrl, fallbackExeUrl) != 0) {
+        if (exeBuf) { free(exeBuf); exeBuf = NULL; }
+        code = 0; len = 0;
+        if (winhttp_get_url(fallbackExeUrl, L"application/octet-stream", &code, &exeBuf, &len) &&
+            code == 200 && exeBuf && len >= 4096 && exeBuf[0] == 'M' && exeBuf[1] == 'Z') {
+            gotValidExe = true;
+        }
+    }
+
+    if (!gotValidExe) {
         if (exeBuf) free(exeBuf);
         return false;
     }
@@ -1758,12 +1970,15 @@ static DWORD WINAPI startup_update_thread(LPVOID param) {
     wchar_t status[256] = L"";
     wchar_t url[512] = L"";
     wchar_t exeUrl[512] = L"";
+    wchar_t fallbackExeUrl[512] = L"";
     bool hasNewer = false;
-    if (check_github_release(status, 256, url, 512, exeUrl, 512, &hasNewer) && hasNewer) {
+    if (check_github_release(status, 256, url, 512, exeUrl, 512, fallbackExeUrl, 512, &hasNewer) && hasNewer) {
         wcsncpy(g_remoteReleaseUrl, url, 511);
         g_remoteReleaseUrl[511] = L'\0';
         wcsncpy(g_remoteExeUrl, exeUrl, 511);
         g_remoteExeUrl[511] = L'\0';
+        wcsncpy(g_remoteFallbackExeUrl, fallbackExeUrl, 511);
+        g_remoteFallbackExeUrl[511] = L'\0';
         g_hasNewerUpdate = true;
         wcsncpy(g_startupUpdateBanner, status, 255);
         g_startupUpdateBanner[255] = L'\0';
@@ -1784,7 +1999,8 @@ static DWORD WINAPI manual_update_thread(LPVOID param) {
     ManualUpdateResult *res = (ManualUpdateResult *)calloc(1, sizeof(ManualUpdateResult));
     if (!res) return 0;
     res->autoApply = autoApply;
-    res->ok = check_github_release(res->status, 512, res->releaseUrl, 512, res->exeUrl, 512, &res->hasNewer);
+    res->ok = check_github_release(res->status, 512, res->releaseUrl, 512,
+                                   res->exeUrl, 512, res->fallbackExeUrl, 512, &res->hasNewer);
     if (IsWindow(settingsHwnd)) {
         if (!PostMessageW(settingsHwnd, WM_APP_MANUAL_UPD_DONE, 0, (LPARAM)res)) {
             free(res);
@@ -1800,8 +2016,11 @@ static DWORD WINAPI apply_update_thread(LPVOID param) {
     if (!atp) return 0;
     HWND settingsHwnd = atp->settingsHwnd;
     wchar_t exeUrl[512];
+    wchar_t fallbackExeUrl[512];
     wcsncpy(exeUrl, atp->exeUrl, 511);
     exeUrl[511] = L'\0';
+    wcsncpy(fallbackExeUrl, atp->fallbackExeUrl, 511);
+    fallbackExeUrl[511] = L'\0';
     free(atp);
 
     wchar_t *batPath = (wchar_t *)calloc(MAX_PATH, sizeof(wchar_t));
@@ -1810,7 +2029,7 @@ static DWORD WINAPI apply_update_thread(LPVOID param) {
         return 0;
     }
 
-    bool ok = prepare_exe_update_bat(exeUrl, batPath, MAX_PATH);
+    bool ok = prepare_exe_update_bat(exeUrl, fallbackExeUrl, batPath, MAX_PATH);
     if (IsWindow(settingsHwnd)) {
         if (!PostMessageW(settingsHwnd, WM_APP_APPLY_UPD_DONE, ok ? 1 : 0, (LPARAM)batPath)) {
             free(batPath);
@@ -1867,7 +2086,7 @@ static void draw_alpha_bitmap(HDC hdc, HBITMAP hBmp, int dstX, int dstY, int dst
 // UNIFIED SETTINGS MODAL WITH SMOOTH ACCORDION ("Інтерфейс", "Оновлення") & "Про програму"
 // =========================================================================
 #define SETTINGS_W 520
-#define IFACE_MAX_H 356
+#define IFACE_MAX_H 392
 #define UPD_MAX_H 156
 
 static bool s_ifaceOpen = true;
@@ -1878,7 +2097,7 @@ static RECT s_aboutCardRc = {0, 0, 0, 0};
 
 typedef struct {
     HWND btnAccIface, btnAccUpd;
-    HWND lblScale, cmbScale, lblColHdr;
+    HWND lblScale, cmbScale, lblTheme, cmbTheme, lblColHdr;
     HWND lblCols[7], btnCols[7], btnReset;
     HWND chkAutoUpd, lblVerInfo, btnUpdCheck, lblUpdStatus, btnUpdApply;
     HWND btnOk;
@@ -1909,19 +2128,25 @@ static void layout_settings_dialog(HWND hwnd) {
     int ifaceBottom = ifaceStart + s_ifaceH;
     if (s_ifaceH > 0) {
         show_in_clip(s_sc.lblScale, pad + 10, ifaceStart + 12, 200, 20, ifaceBottom);
-        show_in_clip(s_sc.cmbScale, pad + cw - 170, ifaceStart + 9, 160, 150, ifaceBottom);
+        show_in_clip(s_sc.cmbScale, pad + cw - 190, ifaceStart + 9, 180, 150, ifaceBottom);
         if (ifaceStart + 33 > ifaceBottom) ShowWindow(s_sc.cmbScale, SW_HIDE);
 
-        show_in_clip(s_sc.lblColHdr, pad + 10, ifaceStart + 44, cw - 20, 18, ifaceBottom);
+        show_in_clip(s_sc.lblTheme, pad + 10, ifaceStart + 46, 200, 20, ifaceBottom);
+        show_in_clip(s_sc.cmbTheme, pad + cw - 190, ifaceStart + 43, 180, 150, ifaceBottom);
+        if (ifaceStart + 67 > ifaceBottom) ShowWindow(s_sc.cmbTheme, SW_HIDE);
+
+        show_in_clip(s_sc.lblColHdr, pad + 10, ifaceStart + 80, cw - 20, 18, ifaceBottom);
         for (int i = 0; i < 7; i++) {
-            int ry = ifaceStart + 68 + i * 34;
+            int ry = ifaceStart + 104 + i * 34;
             show_in_clip(s_sc.lblCols[i], pad + 12, ry + 5, 230, 18, ifaceBottom);
             show_in_clip(s_sc.btnCols[i], pad + cw - 150, ry, 140, 26, ifaceBottom);
         }
-        show_in_clip(s_sc.btnReset, pad + 10, ifaceStart + 312, 190, 30, ifaceBottom);
+        show_in_clip(s_sc.btnReset, pad + 10, ifaceStart + 348, 190, 30, ifaceBottom);
     } else {
         ShowWindow(s_sc.lblScale, SW_HIDE);
         ShowWindow(s_sc.cmbScale, SW_HIDE);
+        ShowWindow(s_sc.lblTheme, SW_HIDE);
+        ShowWindow(s_sc.cmbTheme, SW_HIDE);
         ShowWindow(s_sc.lblColHdr, SW_HIDE);
         for (int i = 0; i < 7; i++) {
             ShowWindow(s_sc.lblCols[i], SW_HIDE);
@@ -1972,7 +2197,8 @@ static void layout_settings_dialog(HWND hwnd) {
 static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE: {
-            enable_dark_titlebar(hwnd);
+            s_hwndSettings = hwnd;
+            enable_dark_titlebar(hwnd, g_themeMode == 0 ? TRUE : FALSE);
             HINSTANCE hInst = GetModuleHandle(NULL);
 
             s_ifaceOpen = true;
@@ -1989,7 +2215,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             SendMessageW(s_sc.lblScale, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
             s_sc.cmbScale = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP,
-                0, 0, 160, 150, hwnd, (HMENU)IDC_SET_SCALE, hInst, NULL);
+                0, 0, 180, 150, hwnd, (HMENU)IDC_SET_SCALE, hInst, NULL);
             SendMessageW(s_sc.cmbScale, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
             SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)L"85% (Компактний)");
             SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)L"100% (Стандартний)");
@@ -2001,6 +2227,18 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             else if (g_uiScale >= 125) sel = 3;
             else if (g_uiScale >= 110) sel = 2;
             SendMessageW(s_sc.cmbScale, CB_SETCURSEL, sel, 0);
+
+            s_sc.lblTheme = CreateWindowExW(0, L"STATIC", L"Тема оформлення:", WS_CHILD,
+                0, 0, 200, 20, hwnd, NULL, hInst, NULL);
+            SendMessageW(s_sc.lblTheme, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+
+            s_sc.cmbTheme = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP,
+                0, 0, 180, 150, hwnd, (HMENU)IDC_SET_THEME, hInst, NULL);
+            SendMessageW(s_sc.cmbTheme, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
+            SendMessageW(s_sc.cmbTheme, CB_ADDSTRING, 0, (LPARAM)L"Темна (за замовч.)");
+            SendMessageW(s_sc.cmbTheme, CB_ADDSTRING, 0, (LPARAM)L"Світла");
+            SendMessageW(s_sc.cmbTheme, CB_ADDSTRING, 0, (LPARAM)L"Тема Windows");
+            SendMessageW(s_sc.cmbTheme, CB_SETCURSEL, (g_themeMode >= 0 && g_themeMode <= 2) ? g_themeMode : 0, 0);
 
             s_sc.lblColHdr = CreateWindowExW(0, L"STATIC", L"Кольори окремих панелей:", WS_CHILD,
                 0, 0, 360, 18, hwnd, NULL, hInst, NULL);
@@ -2157,6 +2395,12 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             SetTextColor((HDC)wParam, ctl == s_sc.lblUpdStatus ? g_colCyan : g_colText);
             return (LRESULT)g_brWell;
         }
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX: {
+            SetTextColor((HDC)wParam, g_colText);
+            SetBkColor((HDC)wParam, g_colWell);
+            return (LRESULT)g_brWell;
+        }
         case WM_DRAWITEM: {
             LPDRAWITEMSTRUCT dis = (LPDRAWITEMSTRUCT)lParam;
             if (dis->CtlType == ODT_BUTTON) {
@@ -2245,7 +2489,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     bool isPrimary = (dis->CtlID == IDC_SET_OK || dis->CtlID == IDC_UPD_CHECK);
                     bool isUpdateAct = (dis->CtlID == IDC_UPD_APPLY);
                     bool isDisabled = (dis->itemState & ODS_DISABLED) != 0;
-                    COLORREF bg = isDisabled ? RGB(28, 38, 50) : (isUpdateAct ? g_colGreen : (isPrimary ? g_colBlue : g_colSurface));
+                    COLORREF disBg = (g_themeMode == 0) ? RGB(28, 38, 50) : RGB(229, 231, 235);
+                    COLORREF disFg = (g_themeMode == 0) ? RGB(95, 105, 118) : RGB(148, 163, 184);
+                    COLORREF bg = isDisabled ? disBg : (isUpdateAct ? g_colGreen : (isPrimary ? g_colBlue : g_colSurface));
                     HBRUSH bgBr = CreateSolidBrush(bg);
                     FillRect(dis->hDC, &dis->rcItem, bgBr);
                     DeleteObject(bgBr);
@@ -2254,7 +2500,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     wchar_t txt[64] = L"";
                     GetWindowTextW(dis->hwndItem, txt, 63);
                     SetBkMode(dis->hDC, TRANSPARENT);
-                    SetTextColor(dis->hDC, isDisabled ? RGB(95, 105, 118) : ((isPrimary || isUpdateAct) ? RGB(255, 255, 255) : g_colCyan));
+                    SetTextColor(dis->hDC, isDisabled ? disFg : ((isPrimary || isUpdateAct) ? RGB(255, 255, 255) : g_colCyan));
                     HFONT oldF = (HFONT)SelectObject(dis->hDC, g_fontBold);
                     DrawTextW(dis->hDC, txt, -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                     SelectObject(dis->hDC, oldF);
@@ -2280,33 +2526,34 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     save_ini_settings();
                     apply_theme_and_relayout();
                 }
+            } else if (id == IDC_SET_THEME && code == CBN_SELCHANGE) {
+                int tm = (int)SendMessageW(s_sc.cmbTheme, CB_GETCURSEL, 0, 0);
+                if (tm >= 0 && tm <= 2) {
+                    apply_theme_preset(tm);
+                    save_ini_settings();
+                    apply_theme_and_relayout();
+                }
             } else if (id == IDC_SET_COL_SHELL && pick_color_dialog(hwnd, &g_colShell)) {
-                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+                save_ini_settings(); apply_theme_and_relayout();
             } else if (id == IDC_SET_COL_CANVAS && pick_color_dialog(hwnd, &g_colCanvas)) {
-                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+                save_ini_settings(); apply_theme_and_relayout();
             } else if (id == IDC_SET_COL_LEFT && pick_color_dialog(hwnd, &g_colLeftPanel)) {
-                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+                save_ini_settings(); apply_theme_and_relayout();
             } else if (id == IDC_SET_COL_RIGHT && pick_color_dialog(hwnd, &g_colRightPanel)) {
-                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+                save_ini_settings(); apply_theme_and_relayout();
             } else if (id == IDC_SET_COL_WELL && pick_color_dialog(hwnd, &g_colWell)) {
-                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+                save_ini_settings(); apply_theme_and_relayout();
             } else if (id == IDC_SET_COL_CYAN && pick_color_dialog(hwnd, &g_colCyan)) {
-                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+                save_ini_settings(); apply_theme_and_relayout();
             } else if (id == IDC_SET_COL_GREEN && pick_color_dialog(hwnd, &g_colGreen)) {
-                save_ini_settings(); apply_theme_and_relayout(); InvalidateRect(hwnd, NULL, TRUE);
+                save_ini_settings(); apply_theme_and_relayout();
             } else if (id == IDC_SET_RESET) {
-                g_uiScale       = 100;
-                g_colShell      = RGB(23, 26, 33);
-                g_colCanvas     = RGB(27, 40, 56);
-                g_colLeftPanel  = RGB(22, 32, 45);
-                g_colRightPanel = RGB(22, 32, 45);
-                g_colWell       = RGB(14, 20, 27);
-                g_colCyan       = RGB(102, 192, 244);
-                g_colGreen      = RGB(91, 163, 43);
+                g_uiScale = 100;
+                apply_theme_preset(0);
                 SendMessageW(s_sc.cmbScale, CB_SETCURSEL, 1, 0);
+                SendMessageW(s_sc.cmbTheme, CB_SETCURSEL, 0, 0);
                 save_ini_settings();
                 apply_theme_and_relayout();
-                InvalidateRect(hwnd, NULL, TRUE);
             } else if (id == IDC_SET_AUTO_UPD) {
                 g_autoUpdate = !g_autoUpdate;
                 save_ini_settings();
@@ -2333,7 +2580,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             } else if (id == IDC_UPD_APPLY) {
                 EnableWindow(s_sc.btnUpdCheck, FALSE);
                 EnableWindow(s_sc.btnUpdApply, FALSE);
-                if (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0) {
+                    if (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0) {
                     SetWindowTextW(s_sc.lblUpdStatus, L"Завантаження нової версії .exe...");
                     UpdateWindow(s_sc.lblUpdStatus);
                     ApplyThreadParam *atp = (ApplyThreadParam *)calloc(1, sizeof(ApplyThreadParam));
@@ -2341,6 +2588,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                         atp->settingsHwnd = hwnd;
                         wcsncpy(atp->exeUrl, g_remoteExeUrl, 511);
                         atp->exeUrl[511] = L'\0';
+                        wcsncpy(atp->fallbackExeUrl, g_remoteFallbackExeUrl, 511);
+                        atp->fallbackExeUrl[511] = L'\0';
                         HANDLE hTh = CreateThread(NULL, 0, apply_update_thread, atp, 0, NULL);
                         if (hTh) {
                             CloseHandle(hTh);
@@ -2382,6 +2631,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 g_remoteReleaseUrl[511] = L'\0';
                 wcsncpy(g_remoteExeUrl, res->exeUrl, 511);
                 g_remoteExeUrl[511] = L'\0';
+                wcsncpy(g_remoteFallbackExeUrl, res->fallbackExeUrl, 511);
+                g_remoteFallbackExeUrl[511] = L'\0';
                 g_hasNewerUpdate = res->hasNewer;
 
                 if (res->autoApply && res->hasNewer && wcslen(g_remoteExeUrl) > 0) {
@@ -2393,6 +2644,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                         atp->settingsHwnd = hwnd;
                         wcsncpy(atp->exeUrl, g_remoteExeUrl, 511);
                         atp->exeUrl[511] = L'\0';
+                        wcsncpy(atp->fallbackExeUrl, g_remoteFallbackExeUrl, 511);
+                        atp->fallbackExeUrl[511] = L'\0';
                         HANDLE hTh = CreateThread(NULL, 0, apply_update_thread, atp, 0, NULL);
                         if (hTh) {
                             CloseHandle(hTh);
@@ -2437,11 +2690,18 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             KillTimer(hwnd, 1);
             DestroyWindow(hwnd);
             return 0;
+        case WM_DESTROY:
+            if (s_hwndSettings == hwnd) s_hwndSettings = NULL;
+            return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 static void open_settings_dialog(void) {
+    if (s_hwndSettings && IsWindow(s_hwndSettings)) {
+        SetForegroundWindow(s_hwndSettings);
+        return;
+    }
     static bool registered = false;
     HINSTANCE hInst = GetModuleHandle(NULL);
     if (!registered) {
@@ -2492,9 +2752,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     switch (msg) {
         case WM_CREATE: {
             g_hwndMain = hwnd;
-            enable_dark_titlebar(hwnd);
             init_ini_path();
             load_ini_settings();
+            enable_dark_titlebar(hwnd, g_themeMode == 0 ? TRUE : FALSE);
             rebuild_fonts_and_brushes();
 
             HINSTANCE hInst = GetModuleHandle(NULL);
@@ -2718,33 +2978,38 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int bw = rBrand.right - rBrand.left;
             int bh = rBrand.bottom - rBrand.top;
             if (bw > 0 && bh > 0) {
-                HDC memDc = CreateCompatibleDC(hdc);
-                HBITMAP memBmp = CreateCompatibleBitmap(hdc, bw, bh);
-                HBITMAP oldBmp = (HBITMAP)SelectObject(memDc, memBmp);
+                if (!g_brandMemDc || !g_brandMemBmp || g_brandBmpW != bw || g_brandBmpH != bh) {
+                    if (g_brandMemBmp) { DeleteObject(g_brandMemBmp); g_brandMemBmp = NULL; }
+                    if (g_brandMemDc)  { DeleteDC(g_brandMemDc); g_brandMemDc = NULL; }
+                    g_brandMemDc = CreateCompatibleDC(hdc);
+                    g_brandMemBmp = CreateCompatibleBitmap(hdc, bw, bh);
+                    g_brandBmpW = bw;
+                    g_brandBmpH = bh;
+                }
+                if (g_brandMemDc && g_brandMemBmp) {
+                    HBITMAP oldBmp = (HBITMAP)SelectObject(g_brandMemDc, g_brandMemBmp);
+                    RECT memRc = { 0, 0, bw, bh };
+                    FillRect(g_brandMemDc, &memRc, g_brShell);
 
-                RECT memRc = { 0, 0, bw, bh };
-                FillRect(memDc, &memRc, g_brShell);
+                    int cr = GetRValue(g_colShell) + ((GetRValue(g_colText) - GetRValue(g_colShell)) * g_brandAlpha) / 255;
+                    int cg = GetGValue(g_colShell) + ((GetGValue(g_colText) - GetGValue(g_colShell)) * g_brandAlpha) / 255;
+                    int cb = GetBValue(g_colShell) + ((GetBValue(g_colText) - GetBValue(g_colShell)) * g_brandAlpha) / 255;
 
-                int cr = GetRValue(g_colShell) + ((GetRValue(g_colText) - GetRValue(g_colShell)) * g_brandAlpha) / 255;
-                int cg = GetGValue(g_colShell) + ((GetGValue(g_colText) - GetGValue(g_colShell)) * g_brandAlpha) / 255;
-                int cb = GetBValue(g_colShell) + ((GetBValue(g_colText) - GetBValue(g_colShell)) * g_brandAlpha) / 255;
+                    int yShift = 0;
+                    if (g_brandPhase == 1) yShift = -((255 - g_brandAlpha) * sc(5)) / 255;
+                    else if (g_brandPhase == 2) yShift = ((255 - g_brandAlpha) * sc(5)) / 255;
 
-                int yShift = 0;
-                if (g_brandPhase == 1) yShift = -((255 - g_brandAlpha) * sc(5)) / 255;
-                else if (g_brandPhase == 2) yShift = ((255 - g_brandAlpha) * sc(5)) / 255;
+                    SetBkMode(g_brandMemDc, TRANSPARENT);
+                    HFONT oldF = (HFONT)SelectObject(g_brandMemDc, g_fontTitle);
+                    SetTextColor(g_brandMemDc, RGB(cr, cg, cb));
+                    RECT txtRc = { 0, yShift, bw, bh + yShift };
+                    DrawTextW(g_brandMemDc, g_brandIdx == 0 ? L"FOLDERCREATOR" : L"ПАПКОСТВОРЮВАЧ",
+                              -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    SelectObject(g_brandMemDc, oldF);
 
-                SetBkMode(memDc, TRANSPARENT);
-                HFONT oldF = (HFONT)SelectObject(memDc, g_fontTitle);
-                SetTextColor(memDc, RGB(cr, cg, cb));
-                RECT txtRc = { 0, yShift, bw, bh + yShift };
-                DrawTextW(memDc, g_brandIdx == 0 ? L"FOLDERCREATOR" : L"ПАПКОСТВОРЮВАЧ",
-                          -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                SelectObject(memDc, oldF);
-
-                BitBlt(hdc, rBrand.left, rBrand.top, bw, bh, memDc, 0, 0, SRCCOPY);
-                SelectObject(memDc, oldBmp);
-                DeleteObject(memBmp);
-                DeleteDC(memDc);
+                    BitBlt(hdc, rBrand.left, rBrand.top, bw, bh, g_brandMemDc, 0, 0, SRCCOPY);
+                    SelectObject(g_brandMemDc, oldBmp);
+                }
             }
 
             int margin = sc(12), gap = sc(12);
@@ -2945,6 +3210,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             KillTimer(hwnd, IDT_BRAND_ANIM);
             free_rows();
             clear_manual_state();
+            if (g_brandMemBmp) { DeleteObject(g_brandMemBmp); g_brandMemBmp = NULL; }
+            if (g_brandMemDc)  { DeleteDC(g_brandMemDc); g_brandMemDc = NULL; }
             if (g_bmpLogoSm) DeleteObject(g_bmpLogoSm);
             if (g_bmpLogoCard) DeleteObject(g_bmpLogoCard);
             DeleteObject(g_brShell);

@@ -19,11 +19,12 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION       L"1.0.3"
-#define APP_LAST_UPDATED  L"05.12.2026, 01:05"
-#define APP_DEVELOPER     L"Developed by Artem Leonidovych"
-#define OFFICIAL_GH_REPO  L"ArtemLeonidovych/FolderCreator"
-#define WM_APP_UPD_DONE   (WM_APP + 1)
+#define APP_VERSION             L"1.0.5"
+#define APP_LAST_UPDATED        L"05.12.2026, 01:18"
+#define APP_DEVELOPER           L"Developed by Artem Leonidovych"
+#define OFFICIAL_GH_REPO        L"ArtemLeonidovych/FolderCreator"
+#define WM_APP_UPD_DONE         (WM_APP + 1)
+#define WM_APP_MANUAL_UPD_DONE  (WM_APP + 2)
 
 #define LOGO_SM_W         72
 #define LOGO_SM_H         62
@@ -1240,114 +1241,474 @@ static bool pick_color_dialog(HWND owner, COLORREF *col) {
 // =========================================================================
 // GITHUB UPDATE ENGINE (LOCKED TO OFFICIAL REPO - NO USER REPO SELECTION)
 // =========================================================================
+#ifndef WINHTTP_OPTION_SECURE_PROTOCOLS
+#define WINHTTP_OPTION_SECURE_PROTOCOLS 77
+#endif
+#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2
+#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 0x00000800
+#endif
+#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3 0x00002000
+#endif
+#ifndef WINHTTP_OPTION_REDIRECT_POLICY
+#define WINHTTP_OPTION_REDIRECT_POLICY 88
+#endif
+#ifndef WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS
+#define WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS 2
+#endif
+
 static wchar_t g_remoteReleaseUrl[512] = L"";
+static wchar_t g_remoteExeUrl[512] = L"";
+static bool    g_hasNewerUpdate = false;
 static wchar_t g_startupUpdateBanner[256] = L"";
 
-static bool check_github_release(wchar_t *outStatus, size_t outCap, wchar_t *outUrl, size_t urlCap, bool *outHasNewer) {
-    outUrl[0] = L'\0';
-    if (outHasNewer) *outHasNewer = false;
+typedef struct {
+    bool ok;
+    bool hasNewer;
+    wchar_t status[512];
+    wchar_t releaseUrl[512];
+    wchar_t exeUrl[512];
+} ManualUpdateResult;
 
-    HINTERNET hSession = WinHttpOpen(L"FolderCreatorPortable/1.0.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) {
-        _snwprintf(outStatus, outCap - 1, L"Не вдалося ініціалізувати WinHTTP.");
-        return false;
+static bool winhttp_fetch_once(DWORD accessType, const wchar_t *host, INTERNET_PORT port,
+                               const wchar_t *path, bool useSsl, const wchar_t *acceptHdr,
+                               DWORD *outStatusCode, char **outBuf, DWORD *outLen) {
+    *outStatusCode = 0;
+    *outBuf = NULL;
+    *outLen = 0;
+
+    HINTERNET hSession = WinHttpOpen(L"FolderCreatorPortable/" APP_VERSION, accessType,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return false;
+
+    WinHttpSetTimeouts(hSession, 8000, 10000, 10000, 30000);
+
+    DWORD protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+    if (!WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos))) {
+        protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+        WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos));
     }
 
-    HINTERNET hConnect = WinHttpConnect(hSession, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET hConnect = WinHttpConnect(hSession, host, port, 0);
     if (!hConnect) {
         WinHttpCloseHandle(hSession);
-        _snwprintf(outStatus, outCap - 1, L"Помилка зʼєднання з GitHub.");
         return false;
     }
 
-    wchar_t path[384];
-    _snwprintf(path, 383, L"/repos/%ls/releases/latest", OFFICIAL_GH_REPO);
-
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path, NULL,
+                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                            useSsl ? WINHTTP_FLAG_SECURE : 0);
     if (!hRequest) {
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
-        _snwprintf(outStatus, outCap - 1, L"Помилка створення HTTPS-запиту.");
         return false;
     }
 
-    WinHttpAddRequestHeaders(hRequest, L"Accept: application/vnd.github+json\r\n", -1L, WINHTTP_ADDREQ_FLAG_ADD);
+    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
 
-    BOOL ok = WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+    if (acceptHdr && acceptHdr[0]) {
+        wchar_t hdr[256];
+        _snwprintf(hdr, 255, L"Accept: %ls\r\n", acceptHdr);
+        hdr[255] = L'\0';
+        WinHttpAddRequestHeaders(hRequest, hdr, -1L, WINHTTP_ADDREQ_FLAG_ADD);
+    }
+
+    BOOL ok = WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
               WinHttpReceiveResponse(hRequest, NULL);
-
     if (!ok) {
         WinHttpCloseHandle(hRequest);
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
-        _snwprintf(outStatus, outCap - 1, L"Немає підключення до GitHub.");
         return false;
     }
 
     DWORD statusCode = 0, sz = sizeof(statusCode);
-    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &sz, WINHTTP_NO_HEADER_INDEX);
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &sz, WINHTTP_NO_HEADER_INDEX);
+    *outStatusCode = statusCode;
 
-    char jsonBuf[16384];
-    DWORD totalRead = 0, avail = 0;
-    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0 && totalRead + 1 < sizeof(jsonBuf)) {
-        DWORD toRead = avail;
-        if (totalRead + toRead >= sizeof(jsonBuf)) toRead = (DWORD)(sizeof(jsonBuf) - totalRead - 1);
-        DWORD readBytes = 0;
-        if (!WinHttpReadData(hRequest, jsonBuf + totalRead, toRead, &readBytes) || readBytes == 0) break;
-        totalRead += readBytes;
+    DWORD cap = 16384;
+    DWORD total = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
     }
-    jsonBuf[totalRead] = '\0';
+
+    const DWORD maxAllowed = 16u * 1024u * 1024u;
+    DWORD avail = 0;
+    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+        if (total + avail + 1 > maxAllowed) break;
+        if (total + avail + 1 > cap) {
+            DWORD nextCap = cap * 2;
+            while (nextCap < total + avail + 1) nextCap *= 2;
+            if (nextCap > maxAllowed) nextCap = maxAllowed;
+            char *nb = (char *)realloc(buf, nextCap);
+            if (!nb) break;
+            buf = nb;
+            cap = nextCap;
+        }
+        DWORD readBytes = 0;
+        if (!WinHttpReadData(hRequest, buf + total, avail, &readBytes) || readBytes == 0) break;
+        total += readBytes;
+    }
+    buf[total] = '\0';
 
     WinHttpCloseHandle(hRequest);
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
 
-    if (statusCode == 404) {
-        _snwprintf(outStatus, outCap - 1, L"Нових релізів ще не опубліковано (поточна v" APP_VERSION L").");
-        return false;
+    *outBuf = buf;
+    *outLen = total;
+    return true;
+}
+
+static bool winhttp_get_buf(const wchar_t *host, INTERNET_PORT port, const wchar_t *path,
+                            bool useSsl, const wchar_t *acceptHdr,
+                            DWORD *outStatusCode, char **outBuf, DWORD *outLen) {
+    if (winhttp_fetch_once(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, host, port, path, useSsl, acceptHdr,
+                           outStatusCode, outBuf, outLen)) {
+        return true;
     }
-    if (statusCode != 200) {
-        _snwprintf(outStatus, outCap - 1, L"Сервер оновлень повернув код %lu.", statusCode);
-        return false;
+    return winhttp_fetch_once(WINHTTP_ACCESS_TYPE_NO_PROXY, host, port, path, useSsl, acceptHdr,
+                              outStatusCode, outBuf, outLen);
+}
+
+static bool winhttp_get_url(const wchar_t *fullUrl, const wchar_t *acceptHdr,
+                            DWORD *outStatusCode, char **outBuf, DWORD *outLen) {
+    URL_COMPONENTS uc;
+    ZeroMemory(&uc, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256] = L"";
+    wchar_t path[1024] = L"";
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = 255;
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = 1023;
+    if (!WinHttpCrackUrl(fullUrl, 0, 0, &uc)) return false;
+    bool useSsl = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    if (path[0] == L'\0') wcscpy(path, L"/");
+    return winhttp_get_buf(host, uc.nPort, path, useSsl, acceptHdr, outStatusCode, outBuf, outLen);
+}
+
+static void parse_semver_w(const wchar_t *s, int *maj, int *min, int *pat) {
+    *maj = 0; *min = 0; *pat = 0;
+    if (!s) return;
+    while (*s == L'v' || *s == L'V' || iswspace(*s)) s++;
+    const wchar_t *p = s;
+    *maj = (int)wcstol(p, (wchar_t **)&p, 10);
+    if (*p == L'.') {
+        p++;
+        *min = (int)wcstol(p, (wchar_t **)&p, 10);
     }
+    if (*p == L'.') {
+        p++;
+        *pat = (int)wcstol(p, (wchar_t **)&p, 10);
+    }
+}
+
+static int compare_semver_w(const wchar_t *remote, const wchar_t *local) {
+    int rm = 0, rn = 0, rp = 0;
+    int lm = 0, ln = 0, lp = 0;
+    parse_semver_w(remote, &rm, &rn, &rp);
+    parse_semver_w(local, &lm, &ln, &lp);
+    if (rm != lm) return (rm > lm) ? 1 : -1;
+    if (rn != ln) return (rn > ln) ? 1 : -1;
+    if (rp != lp) return (rp > lp) ? 1 : -1;
+    return 0;
+}
+
+static bool extract_json_string(const char *json, const char *key, char *out, size_t outCap) {
+    if (!json || !key || !out || outCap == 0) return false;
+    out[0] = '\0';
+    char pat[128];
+    _snprintf(pat, sizeof(pat) - 1, "\"%s\"", key);
+    pat[sizeof(pat) - 1] = '\0';
+
+    const char *cur = json;
+    while ((cur = strstr(cur, pat)) != NULL) {
+        const char *p = cur + strlen(pat);
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p != ':') { cur += strlen(pat); continue; }
+        p++;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p != '"') { cur += strlen(pat); continue; }
+        p++;
+        size_t i = 0;
+        while (*p && *p != '"' && i + 1 < outCap) {
+            if (*p == '\\' && *(p + 1)) {
+                p++;
+                out[i++] = *p++;
+            } else {
+                out[i++] = *p++;
+            }
+        }
+        out[i] = '\0';
+        return i > 0;
+    }
+    return false;
+}
+
+static void extract_exe_asset_url(const char *json, char *outUrl, size_t cap) {
+    if (!json || !outUrl || cap == 0) return;
+    outUrl[0] = '\0';
+    const char *pat = "\"browser_download_url\"";
+    const char *cur = json;
+    while ((cur = strstr(cur, pat)) != NULL) {
+        const char *p = cur + strlen(pat);
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p == ':') {
+            p++;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (*p == '"') {
+                p++;
+                char tmp[512];
+                size_t i = 0;
+                while (*p && *p != '"' && i + 1 < sizeof(tmp)) {
+                    if (*p == '\\' && *(p + 1)) p++;
+                    tmp[i++] = *p++;
+                }
+                tmp[i] = '\0';
+                if (i >= 4 && _stricmp(tmp + i - 4, ".exe") == 0) {
+                    strncpy(outUrl, tmp, cap - 1);
+                    outUrl[cap - 1] = '\0';
+                    return;
+                }
+            }
+        }
+        cur += strlen(pat);
+    }
+}
+
+static bool check_github_release(wchar_t *outStatus, size_t outCap, wchar_t *outUrl, size_t urlCap,
+                                 wchar_t *outExeUrl, size_t exeCap, bool *outHasNewer) {
+    outUrl[0] = L'\0';
+    if (outExeUrl && exeCap > 0) outExeUrl[0] = L'\0';
+    if (outHasNewer) *outHasNewer = false;
 
     char tagUtf8[128] = "";
     char urlUtf8[512] = "";
-    const char *pTag = strstr(jsonBuf, "\"tag_name\"");
-    if (pTag) {
-        const char *q1 = strchr(pTag + 10, '"');
-        if (q1) {
-            const char *q2 = strchr(q1 + 1, '"');
-            if (q2 && (size_t)(q2 - q1 - 1) < sizeof(tagUtf8)) {
-                memcpy(tagUtf8, q1 + 1, q2 - q1 - 1);
-                tagUtf8[q2 - q1 - 1] = '\0';
+    char exeUtf8[512] = "";
+    bool anyNetworkOk = false;
+    DWORD lastHttpCode = 0;
+
+    // 1) Official GitHub Releases: latest
+    wchar_t path[384];
+    _snwprintf(path, 383, L"/repos/%ls/releases/latest", OFFICIAL_GH_REPO);
+    path[383] = L'\0';
+    DWORD code = 0, len = 0;
+    char *body = NULL;
+    if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                        L"application/vnd.github+json", &code, &body, &len)) {
+        anyNetworkOk = true;
+        lastHttpCode = code;
+        if (code == 200 && body) {
+            if (!extract_json_string(body, "tag_name", tagUtf8, sizeof(tagUtf8))) {
+                extract_json_string(body, "name", tagUtf8, sizeof(tagUtf8));
             }
+            extract_json_string(body, "html_url", urlUtf8, sizeof(urlUtf8));
+            extract_exe_asset_url(body, exeUtf8, sizeof(exeUtf8));
+        }
+        free(body);
+    }
+
+    // 2) Fallback: prereleases / latest release list
+    if (!tagUtf8[0]) {
+        _snwprintf(path, 383, L"/repos/%ls/releases?per_page=1", OFFICIAL_GH_REPO);
+        path[383] = L'\0';
+        body = NULL;
+        if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                            L"application/vnd.github+json", &code, &body, &len)) {
+            anyNetworkOk = true;
+            lastHttpCode = code;
+            if (code == 200 && body) {
+                if (!extract_json_string(body, "tag_name", tagUtf8, sizeof(tagUtf8))) {
+                    extract_json_string(body, "name", tagUtf8, sizeof(tagUtf8));
+                }
+                extract_json_string(body, "html_url", urlUtf8, sizeof(urlUtf8));
+                extract_exe_asset_url(body, exeUtf8, sizeof(exeUtf8));
+            }
+            free(body);
         }
     }
 
-    const char *pUrl = strstr(jsonBuf, "\"html_url\"");
-    if (pUrl) {
-        const char *q1 = strchr(pUrl + 10, '"');
-        if (q1) {
-            const char *q2 = strchr(q1 + 1, '"');
-            if (q2 && (size_t)(q2 - q1 - 1) < sizeof(urlUtf8)) {
-                memcpy(urlUtf8, q1 + 1, q2 - q1 - 1);
-                urlUtf8[q2 - q1 - 1] = '\0';
+    // 3) Fallback: GitHub Tags
+    if (!tagUtf8[0]) {
+        _snwprintf(path, 383, L"/repos/%ls/tags?per_page=1", OFFICIAL_GH_REPO);
+        path[383] = L'\0';
+        body = NULL;
+        if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                            L"application/vnd.github+json", &code, &body, &len)) {
+            anyNetworkOk = true;
+            lastHttpCode = code;
+            if (code == 200 && body && extract_json_string(body, "name", tagUtf8, sizeof(tagUtf8))) {
+                char repoUtf8[256] = "";
+                WideCharToMultiByte(CP_UTF8, 0, OFFICIAL_GH_REPO, -1, repoUtf8, sizeof(repoUtf8) - 1, NULL, NULL);
+                _snprintf(urlUtf8, sizeof(urlUtf8) - 1, "https://github.com/%s/releases/tag/%s", repoUtf8, tagUtf8);
+                urlUtf8[sizeof(urlUtf8) - 1] = '\0';
             }
+            free(body);
         }
     }
 
-    wchar_t tagW[128] = L"";
-    MultiByteToWideChar(CP_UTF8, 0, tagUtf8, -1, tagW, 127);
-    MultiByteToWideChar(CP_UTF8, 0, urlUtf8, -1, outUrl, (int)urlCap - 1);
+    // 4) Fallback: raw.githubusercontent.com version.json
+    if (!tagUtf8[0]) {
+        _snwprintf(path, 383, L"/%ls/main/public/version.json", OFFICIAL_GH_REPO);
+        path[383] = L'\0';
+        body = NULL;
+        if (winhttp_get_buf(L"raw.githubusercontent.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                            L"application/json", &code, &body, &len)) {
+            anyNetworkOk = true;
+            if (code == 200 && body) {
+                if (!extract_json_string(body, "tag", tagUtf8, sizeof(tagUtf8))) {
+                    extract_json_string(body, "version", tagUtf8, sizeof(tagUtf8));
+                }
+                extract_json_string(body, "exeUrl", exeUtf8, sizeof(exeUtf8));
+            }
+            free(body);
+        }
+    }
 
-    const wchar_t *cleanTag = (tagW[0] == L'v' || tagW[0] == L'V') ? tagW + 1 : tagW;
-    if (_wcsicmp(cleanTag, APP_VERSION) == 0) {
-        _snwprintf(outStatus, outCap - 1, L"У вас встановлена актуальна версія: v%ls", APP_VERSION);
+    if (tagUtf8[0]) {
+        wchar_t tagW[128] = L"";
+        MultiByteToWideChar(CP_UTF8, 0, tagUtf8, -1, tagW, 127);
+        if (urlUtf8[0]) {
+            MultiByteToWideChar(CP_UTF8, 0, urlUtf8, -1, outUrl, (int)urlCap - 1);
+        } else {
+            _snwprintf(outUrl, urlCap - 1, L"https://github.com/%ls/releases", OFFICIAL_GH_REPO);
+        }
+        outUrl[urlCap - 1] = L'\0';
+
+        if (exeUtf8[0] && outExeUrl && exeCap > 0) {
+            MultiByteToWideChar(CP_UTF8, 0, exeUtf8, -1, outExeUrl, (int)exeCap - 1);
+            outExeUrl[exeCap - 1] = L'\0';
+        }
+
+        const wchar_t *cleanTag = (tagW[0] == L'v' || tagW[0] == L'V') ? tagW + 1 : tagW;
+        int cmp = compare_semver_w(cleanTag, APP_VERSION);
+        if (cmp > 0) {
+            if (outHasNewer) *outHasNewer = true;
+            _snwprintf(outStatus, outCap - 1, L"Знайдено нову версію: v%ls (поточна: v%ls)", cleanTag, APP_VERSION);
+        } else {
+            if (outHasNewer) *outHasNewer = false;
+            _snwprintf(outStatus, outCap - 1, L"У вас встановлена актуальна версія: v%ls", APP_VERSION);
+        }
+        outStatus[outCap - 1] = L'\0';
+        return true;
+    }
+
+    // 5) Check whether repository itself exists or has no releases yet
+    _snwprintf(outUrl, urlCap - 1, L"https://github.com/%ls/releases", OFFICIAL_GH_REPO);
+    outUrl[urlCap - 1] = L'\0';
+
+    if (!anyNetworkOk) {
+        _snwprintf(outStatus, outCap - 1, L"Немає підключення до GitHub. Перевірте інтернет або брандмауер.");
+        outStatus[outCap - 1] = L'\0';
+        return false;
+    }
+
+    _snwprintf(path, 383, L"/repos/%ls", OFFICIAL_GH_REPO);
+    path[383] = L'\0';
+    body = NULL;
+    if (winhttp_get_buf(L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, path, true,
+                        L"application/vnd.github+json", &code, &body, &len)) {
+        free(body);
+        if (code == 200) {
+            _snwprintf(outStatus, outCap - 1, L"Репозиторій підключено, релізів ще не опубліковано (v%ls).", APP_VERSION);
+            outStatus[outCap - 1] = L'\0';
+            return true;
+        }
+        if (code == 404) {
+            _snwprintf(outStatus, outCap - 1, L"Репозиторій ще не опубліковано на GitHub (локальна v%ls).", APP_VERSION);
+            outStatus[outCap - 1] = L'\0';
+            return false;
+        }
+        lastHttpCode = code;
+    }
+
+    if (lastHttpCode == 403 || lastHttpCode == 429) {
+        _snwprintf(outStatus, outCap - 1, L"GitHub API тимчасово обмежив запити (код %lu). Спробуйте пізніше.", lastHttpCode);
+    } else if (lastHttpCode != 0) {
+        _snwprintf(outStatus, outCap - 1, L"Сервер оновлень повернув код %lu (поточна v%ls).", lastHttpCode, APP_VERSION);
     } else {
-        if (outHasNewer) *outHasNewer = true;
-        _snwprintf(outStatus, outCap - 1, L"Знайдено нову версію: %ls (поточна: v%ls)", tagW, APP_VERSION);
+        _snwprintf(outStatus, outCap - 1, L"Не вдалося отримати дані оновлення з GitHub.");
     }
+    outStatus[outCap - 1] = L'\0';
+    return false;
+}
+
+static bool download_and_apply_exe_update(HWND hwnd, const wchar_t *exeUrl) {
+    DWORD code = 0, len = 0;
+    char *exeBuf = NULL;
+    if (!winhttp_get_url(exeUrl, L"application/octet-stream", &code, &exeBuf, &len) ||
+        code != 200 || !exeBuf || len < 4096 || exeBuf[0] != 'M' || exeBuf[1] != 'Z') {
+        if (exeBuf) free(exeBuf);
+        return false;
+    }
+
+    wchar_t curExe[MAX_PATH] = L"";
+    GetModuleFileNameW(NULL, curExe, MAX_PATH - 1);
+
+    wchar_t newExe[MAX_PATH] = L"";
+    _snwprintf(newExe, MAX_PATH - 1, L"%ls.new", curExe);
+    newExe[MAX_PATH - 1] = L'\0';
+
+    HANDLE hFile = CreateFileW(newExe, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        free(exeBuf);
+        return false;
+    }
+
+    DWORD written = 0;
+    BOOL wOk = WriteFile(hFile, exeBuf, len, &written, NULL);
+    CloseHandle(hFile);
+    free(exeBuf);
+    if (!wOk || written != len) {
+        DeleteFileW(newExe);
+        return false;
+    }
+
+    wchar_t tempDir[MAX_PATH] = L"";
+    GetTempPathW(MAX_PATH - 1, tempDir);
+    wchar_t batPath[MAX_PATH] = L"";
+    _snwprintf(batPath, MAX_PATH - 1, L"%lsfc_upd.bat", tempDir);
+    batPath[MAX_PATH - 1] = L'\0';
+
+    wchar_t batW[2048];
+    _snwprintf(batW, 2047,
+        L"@echo off\r\n"
+        L"chcp 65001 >nul\r\n"
+        L":wait\r\n"
+        L"timeout /t 1 /nobreak >nul\r\n"
+        L"move /y \"%ls\" \"%ls\" >nul 2>&1\r\n"
+        L"if errorlevel 1 goto wait\r\n"
+        L"start \"\" \"%ls\"\r\n"
+        L"del \"%%~f0\"\r\n",
+        newExe, curExe, curExe);
+    batW[2047] = L'\0';
+
+    char batUtf8[4096];
+    int uLen = WideCharToMultiByte(CP_UTF8, 0, batW, -1, batUtf8, sizeof(batUtf8) - 1, NULL, NULL);
+    if (uLen <= 1) {
+        DeleteFileW(newExe);
+        return false;
+    }
+
+    HANDLE hBat = CreateFileW(batPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hBat == INVALID_HANDLE_VALUE) {
+        DeleteFileW(newExe);
+        return false;
+    }
+    DWORD bWritten = 0;
+    WriteFile(hBat, batUtf8, (DWORD)(uLen - 1), &bWritten, NULL);
+    CloseHandle(hBat);
+
+    ShellExecuteW(hwnd, L"open", batPath, NULL, NULL, SW_HIDE);
+    PostQuitMessage(0);
     return true;
 }
 
@@ -1355,15 +1716,34 @@ static DWORD WINAPI startup_update_thread(LPVOID param) {
     HWND mainHwnd = (HWND)param;
     wchar_t status[256] = L"";
     wchar_t url[512] = L"";
+    wchar_t exeUrl[512] = L"";
     bool hasNewer = false;
-    if (check_github_release(status, 256, url, 512, &hasNewer) && hasNewer) {
+    if (check_github_release(status, 256, url, 512, exeUrl, 512, &hasNewer) && hasNewer) {
         wcsncpy(g_remoteReleaseUrl, url, 511);
         g_remoteReleaseUrl[511] = L'\0';
+        wcsncpy(g_remoteExeUrl, exeUrl, 511);
+        g_remoteExeUrl[511] = L'\0';
+        g_hasNewerUpdate = true;
         wcsncpy(g_startupUpdateBanner, status, 255);
         g_startupUpdateBanner[255] = L'\0';
         if (IsWindow(mainHwnd)) {
             PostMessageW(mainHwnd, WM_APP_UPD_DONE, 1, 0);
         }
+    }
+    return 0;
+}
+
+static DWORD WINAPI manual_update_thread(LPVOID param) {
+    HWND settingsHwnd = (HWND)param;
+    ManualUpdateResult *res = (ManualUpdateResult *)calloc(1, sizeof(ManualUpdateResult));
+    if (!res) return 0;
+    res->ok = check_github_release(res->status, 512, res->releaseUrl, 512, res->exeUrl, 512, &res->hasNewer);
+    if (IsWindow(settingsHwnd)) {
+        if (!PostMessageW(settingsHwnd, WM_APP_MANUAL_UPD_DONE, 0, (LPARAM)res)) {
+            free(res);
+        }
+    } else {
+        free(res);
     }
     return 0;
 }
@@ -1592,10 +1972,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 195, 28, hwnd, (HMENU)IDC_UPD_CHECK, hInst, NULL);
 
-            s_sc.btnUpdOpenUrl = CreateWindowExW(0, L"BUTTON", L"Відкрити реліз на GitHub",
+            const wchar_t *btnTxt = (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0)
+                ? L"Оновити зараз (.exe)"
+                : L"Відкрити GitHub";
+            s_sc.btnUpdOpenUrl = CreateWindowExW(0, L"BUTTON", btnTxt,
                 WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 180, 28, hwnd, (HMENU)IDC_UPD_OPEN_URL, hInst, NULL);
-            EnableWindow(s_sc.btnUpdOpenUrl, wcslen(g_remoteReleaseUrl) > 0);
+            EnableWindow(s_sc.btnUpdOpenUrl, wcslen(g_remoteReleaseUrl) > 0 || wcslen(g_remoteExeUrl) > 0);
 
             const wchar_t *initStatus = wcslen(g_startupUpdateBanner) > 0
                 ? g_startupUpdateBanner
@@ -1859,15 +2242,27 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 save_ini_settings();
                 InvalidateRect(s_sc.chkAutoUpd, NULL, TRUE);
             } else if (id == IDC_UPD_CHECK) {
+                EnableWindow(s_sc.btnUpdCheck, FALSE);
                 SetWindowTextW(s_sc.lblUpdStatus, L"Перевірка оновлень на GitHub...");
                 UpdateWindow(s_sc.lblUpdStatus);
-                wchar_t status[512] = L"";
-                bool hasNewer = false;
-                bool ok = check_github_release(status, 512, g_remoteReleaseUrl, 512, &hasNewer);
-                SetWindowTextW(s_sc.lblUpdStatus, status);
-                EnableWindow(s_sc.btnUpdOpenUrl, ok && wcslen(g_remoteReleaseUrl) > 0);
+                HANDLE hTh = CreateThread(NULL, 0, manual_update_thread, hwnd, 0, NULL);
+                if (hTh) {
+                    CloseHandle(hTh);
+                } else {
+                    EnableWindow(s_sc.btnUpdCheck, TRUE);
+                    SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося запустити потік перевірки оновлень.");
+                }
             } else if (id == IDC_UPD_OPEN_URL) {
-                if (wcslen(g_remoteReleaseUrl) > 0) {
+                if (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0) {
+                    SetWindowTextW(s_sc.lblUpdStatus, L"Завантаження нової версії .exe...");
+                    UpdateWindow(s_sc.lblUpdStatus);
+                    if (!download_and_apply_exe_update(hwnd, g_remoteExeUrl)) {
+                        SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося автоматично завантажити .exe. Відкриваємо сторінку релізу...");
+                        if (wcslen(g_remoteReleaseUrl) > 0) {
+                            ShellExecuteW(hwnd, L"open", g_remoteReleaseUrl, NULL, NULL, SW_SHOWNORMAL);
+                        }
+                    }
+                } else if (wcslen(g_remoteReleaseUrl) > 0) {
                     ShellExecuteW(hwnd, L"open", g_remoteReleaseUrl, NULL, NULL, SW_SHOWNORMAL);
                 }
             } else if (id == IDC_SET_OK) {
@@ -1875,6 +2270,30 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 DestroyWindow(hwnd);
             }
             break;
+        }
+        case WM_APP_MANUAL_UPD_DONE: {
+            ManualUpdateResult *res = (ManualUpdateResult *)lParam;
+            if (res) {
+                wcsncpy(g_remoteReleaseUrl, res->releaseUrl, 511);
+                g_remoteReleaseUrl[511] = L'\0';
+                wcsncpy(g_remoteExeUrl, res->exeUrl, 511);
+                g_remoteExeUrl[511] = L'\0';
+                g_hasNewerUpdate = res->hasNewer;
+
+                if (s_sc.lblUpdStatus && IsWindow(s_sc.lblUpdStatus)) {
+                    SetWindowTextW(s_sc.lblUpdStatus, res->status);
+                }
+                if (s_sc.btnUpdOpenUrl && IsWindow(s_sc.btnUpdOpenUrl)) {
+                    SetWindowTextW(s_sc.btnUpdOpenUrl,
+                        (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0) ? L"Оновити зараз (.exe)" : L"Відкрити GitHub");
+                    EnableWindow(s_sc.btnUpdOpenUrl, wcslen(g_remoteReleaseUrl) > 0 || wcslen(g_remoteExeUrl) > 0);
+                }
+                if (s_sc.btnUpdCheck && IsWindow(s_sc.btnUpdCheck)) {
+                    EnableWindow(s_sc.btnUpdCheck, TRUE);
+                }
+                free(res);
+            }
+            return 0;
         }
         case WM_CLOSE:
             KillTimer(hwnd, 1);
@@ -2130,13 +2549,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             SetBkMode(hdc, TRANSPARENT);
             HFONT oldF = (HFONT)SelectObject(hdc, g_fontTitle);
             SetTextColor(hdc, g_colText);
-            RECT rBrand = {textStartX, sc(12), textStartX + sc(190), headerH - sc(12)};
+            RECT rBrand = {textStartX, sc(12), textStartX + sc(220), headerH - sc(12)};
             DrawTextW(hdc, L"FOLDERCREATOR", -1, &rBrand, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-            SelectObject(hdc, g_fontUi);
-            SetTextColor(hdc, g_colCyan);
-            RECT rSub = {textStartX + sc(174), sc(14), textStartX + sc(480), headerH - sc(12)};
-            DrawTextW(hdc, APP_DEVELOPER, -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             SelectObject(hdc, oldF);
 
             int margin = sc(12), gap = sc(12);
@@ -2380,7 +2794,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     HWND hwnd = CreateWindowExW(
         0,
         L"FolderCreatorSteamWin32",
-        L"FolderCreator Portable v" APP_VERSION L" — " APP_DEVELOPER,
+        L"FolderCreator Portable v" APP_VERSION,
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, 1180, 730,
         NULL, NULL, hInstance, NULL

@@ -20,7 +20,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  APP_DEVELOPER,
   APP_LAST_UPDATED,
   APP_VERSION,
 } from '../config/appMeta';
@@ -1215,7 +1214,7 @@ export function MassFolderCreator({
             </span>
           </div>
           <span className="font-mono text-[#ACB2B8] tabular-nums shrink-0">
-            v{APP_VERSION} · {APP_LAST_UPDATED} · {APP_DEVELOPER}
+            v{APP_VERSION} · {APP_LAST_UPDATED}
           </span>
         </section>
       </div>

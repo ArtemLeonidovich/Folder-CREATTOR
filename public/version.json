@@ -1,0 +1,9 @@
+{
+  "version": "1.0.5",
+  "tag": "v1.0.5",
+  "name": "FolderCreator Portable v1.0.5",
+  "publishedAt": "05.12.2026, 01:18",
+  "notes": "Прибрано напис «Developed by Artem Leonidovych» із головного вікна програми (залишено у розділі «Про програму» в Налаштуваннях).",
+  "url": "/FolderCreator.exe",
+  "zipAvailable": true
+}

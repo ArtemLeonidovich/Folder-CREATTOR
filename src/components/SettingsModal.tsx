@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  Download,
   ExternalLink,
   Info,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
   THEME_PRESETS,
 } from '../config/appMeta';
 import { checkOfficialGithubRelease, GithubReleaseInfo } from '../utils/githubUpdate';
+import { downloadPortableExeZip } from '../utils/portableExeBuilder';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -428,15 +430,28 @@ export function SettingsModal({
                         {releaseInfo.notes}
                       </p>
 
-                      <a
-                        href={releaseInfo.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#66C0F4] hover:underline"
-                      >
-                        <span>Відкрити сторінку релізу на GitHub</span>
-                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                      </a>
+                      {releaseInfo.canDownloadPortableZip ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void downloadPortableExeZip();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#5BA32B] hover:bg-[#6CBE35] rounded transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Завантажити актуальний Portable .EXE (ZIP)</span>
+                        </button>
+                      ) : (
+                        <a
+                          href={releaseInfo.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#66C0F4] hover:underline"
+                        >
+                          <span>Відкрити сторінку релізу на GitHub</span>
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        </a>
+                      )}
                     </div>
                   )}
                 </div>

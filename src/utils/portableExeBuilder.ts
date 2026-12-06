@@ -76,7 +76,7 @@ namespace FolderCreatorPortable
             header.Padding = new Padding(16, 0, 16, 0);
 
             Label lblBrand = new Label();
-            lblBrand.Text = "FOLDERCREATOR";
+            lblBrand.Text = "FolderCreator";
             lblBrand.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
             lblBrand.ForeColor = SteamText;
             lblBrand.AutoSize = true;

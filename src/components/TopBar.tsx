@@ -61,18 +61,18 @@ export function TopBar({
         )}
         <span className={`${logoFailed ? 'inline-grid' : 'hidden md:inline-grid ml-3'} grid-cols-1 grid-rows-1 items-center text-left`}>
           <span
-            className={`col-start-1 row-start-1 font-display text-base font-bold tracking-wider text-[var(--fc-text)] transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            className={`col-start-1 row-start-1 font-display text-base font-bold tracking-wide text-[var(--fc-text)] transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
               showUkrainianTitle ? 'opacity-0 -translate-y-1.5 pointer-events-none' : 'opacity-100 translate-y-0'
             }`}
           >
-            FOLDERCREATOR
+            FolderCreator
           </span>
           <span
-            className={`col-start-1 row-start-1 font-display text-base font-bold tracking-wider text-[var(--fc-text)] transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            className={`col-start-1 row-start-1 font-display text-base font-bold tracking-wide text-[var(--fc-text)] transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
               showUkrainianTitle ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1.5 pointer-events-none'
             }`}
           >
-            ПАПКОСТВОРЮВАЧ
+            ПапкоСтворювач
           </span>
         </span>
       </button>

@@ -19,8 +19,8 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION             L"1.0.10"
-#define APP_LAST_UPDATED        L"05.12.2026, 02:04"
+#define APP_VERSION             L"1.0.11"
+#define APP_LAST_UPDATED        L"05.12.2026, 22:47"
 #define APP_DEVELOPER           L"Developed by Artem Leonidovych"
 #define OFFICIAL_GH_REPO        L"ArtemLeonidovych/FolderCreator"
 #define SHARED_APP_HOST         L"ais-pre-jffvusxiawrt6tpswe5lg4-683879644881.europe-west1.run.app"
@@ -57,7 +57,7 @@ static HWND s_hwndSettings = NULL;
 
 #define IDT_BRAND_HOLD 10
 #define IDT_BRAND_ANIM 11
-static int g_brandIdx = 0;      // 0 = FOLDERCREATOR, 1 = ПАПКОСТВОРЮВАЧ
+static int g_brandIdx = 0;      // 0 = FolderCreator, 1 = ПапкоСтворювач
 static int g_brandAlpha = 255;  // 0..255
 static int g_brandPhase = 0;    // 0 = idle, 1 = fading out, 2 = fading in
 
@@ -3243,7 +3243,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     HFONT oldF = (HFONT)SelectObject(g_brandMemDc, g_fontTitle);
                     SetTextColor(g_brandMemDc, RGB(cr, cg, cb));
                     RECT txtRc = { 0, yShift, bw, bh + yShift };
-                    DrawTextW(g_brandMemDc, g_brandIdx == 0 ? L"FOLDERCREATOR" : L"ПАПКОСТВОРЮВАЧ",
+                    DrawTextW(g_brandMemDc, g_brandIdx == 0 ? L"FolderCreator" : L"ПапкоСтворювач",
                               -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                     SelectObject(g_brandMemDc, oldF);
 

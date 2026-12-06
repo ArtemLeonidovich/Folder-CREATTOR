@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -14,6 +15,7 @@ import {
   HardDrive,
   Info,
   ListFilter,
+  Loader2,
   Plus,
   RotateCcw,
   Search,
@@ -23,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   APP_LAST_UPDATED,
+  APP_RELEASE_CHANNEL,
   APP_VERSION,
   AppLanguage,
 } from '../config/appMeta';
@@ -188,6 +191,17 @@ export function MassFolderCreator({
     message: string;
   } | null>(null);
 
+  // Screenshot OCR State (Beta)
+  const isBetaBuild = (APP_RELEASE_CHANNEL as string) === 'beta';
+  const screenshotInputRef = useRef<HTMLInputElement | null>(null);
+  const dragCounterRef = useRef<number>(0);
+  const handleRecognizeScreenshotRef = useRef<(file: File) => Promise<void>>(async () => {});
+  const [isOcrLoading, setIsOcrLoading] = useState<boolean>(false);
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [screenshotThumbUrl, setScreenshotThumbUrl] = useState<string | null>(null);
+  const [ocrRecognizedFolders, setOcrRecognizedFolders] = useState<string[] | null>(null);
+  const [isDraggingImage, setIsDraggingImage] = useState<boolean>(false);
+
   const activeLayer = useMemo(() => {
     if (editingLayerId) {
       return layers.find((l) => l.id === editingLayerId) ?? draftConfig;
@@ -199,6 +213,181 @@ export function MassFolderCreator({
     () => getUnifiedTypeFromConfig(activeLayer),
     [activeLayer]
   );
+
+  const isDefaultSampleInput = (val: string) => {
+    const t = val.trim();
+    return (
+      !t ||
+      t === SAMPLE_LIST_TEXT.trim() ||
+      t === SAMPLE_LIST_TEXT_EN.trim() ||
+      t === SAMPLE_COMMA_TEXT.trim() ||
+      t === SAMPLE_COMMA_TEXT_EN.trim()
+    );
+  };
+
+  const applyRecognizedFolders = (folders: string[], mode: 'replace' | 'append') => {
+    if (!folders.length) return;
+    if (mode === 'replace') {
+      setRawInput(folders.join('\n'));
+    } else {
+      setRawInput((prev) => {
+        const trimmed = prev.trim();
+        return trimmed ? `${trimmed}\n${folders.join('\n')}` : folders.join('\n');
+      });
+    }
+    setDelimiterMode('lines');
+    setManualEdits({});
+    setRemovedIndices({});
+    setOcrRecognizedFolders(null);
+    onNotify(
+      isEn
+        ? `Added ${folders.length} folder names from screenshot`
+        : `Додано ${folders.length} назв папок зі скріншоту`
+    );
+  };
+
+  const getImageMimeType = (file: File): string | null => {
+    if (file.type && file.type.startsWith('image/')) {
+      return file.type === 'image/jpg' ? 'image/jpeg' : file.type;
+    }
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.bmp')) return 'image/bmp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    return null;
+  };
+
+  const handleRecognizeScreenshot = async (file: File) => {
+    const resolvedMime = getImageMimeType(file);
+    if (!resolvedMime) {
+      setOcrError(
+        isEn
+          ? 'Please select an image file (PNG, JPG, WEBP, BMP).'
+          : 'Будь ласка, оберіть зображення (PNG, JPG, WEBP, BMP).'
+      );
+      return;
+    }
+
+    setOcrError(null);
+    setOcrRecognizedFolders(null);
+    setIsOcrLoading(true);
+
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read image file.'));
+        reader.readAsDataURL(file);
+      });
+
+      setScreenshotThumbUrl(dataUrl);
+
+      const resp = await fetch('/api/ocr-screenshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: dataUrl,
+          mimeType: resolvedMime,
+        }),
+      });
+
+      const payload = (await resp.json().catch(() => ({}))) as {
+        folders?: string[];
+        error?: string;
+      };
+
+      if (!resp.ok) {
+        throw new Error(
+          payload.error ||
+            (isEn ? 'Failed to recognize text from screenshot.' : 'Не вдалося розпізнати текст зі скріншоту.')
+        );
+      }
+
+      const folders = Array.isArray(payload.folders) ? payload.folders : [];
+      if (folders.length === 0) {
+        setOcrError(
+          isEn
+            ? 'No folder or list names were detected in this screenshot.'
+            : 'На скріншоті не знайдено рядків із назвами папок.'
+        );
+        return;
+      }
+
+      if (isDefaultSampleInput(rawInput)) {
+        setRawInput(folders.join('\n'));
+        setDelimiterMode('lines');
+        setManualEdits({});
+        setRemovedIndices({});
+        onNotify(
+          isEn
+            ? `Recognized ${folders.length} folder names from screenshot`
+            : `Розпізнано ${folders.length} назв папок зі скріншоту`
+        );
+      } else {
+        setOcrRecognizedFolders(folders);
+        onNotify(
+          isEn
+            ? `Recognized ${folders.length} lines — choose Replace or Append`
+            : `Розпізнано ${folders.length} рядків — оберіть Замінити або Додати`
+        );
+      }
+    } catch (err) {
+      setOcrError(
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Screenshot OCR failed.'
+          : 'Помилка розпізнавання скріншоту.'
+      );
+    } finally {
+      setIsOcrLoading(false);
+    }
+  };
+
+  handleRecognizeScreenshotRef.current = handleRecognizeScreenshot;
+
+  // Global Ctrl+V screenshot paste support anywhere in Beta workspace (even if textarea isn't focused)
+  useEffect(() => {
+    if (!isBetaBuild) return;
+
+    const extractClipboardImage = (cd: DataTransfer | null): File | null => {
+      if (!cd) return null;
+      if (cd.items) {
+        for (let i = 0; i < cd.items.length; i++) {
+          const item = cd.items[i];
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const f = item.getAsFile();
+            if (f) return f;
+          }
+        }
+      }
+      if (cd.files && cd.files.length > 0) {
+        for (let i = 0; i < cd.files.length; i++) {
+          const f = cd.files[i];
+          if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name)) {
+            return f;
+          }
+        }
+      }
+      return null;
+    };
+
+    const onWindowPaste = (e: ClipboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
+      const imgFile = extractClipboardImage(e.clipboardData);
+      if (imgFile) {
+        e.preventDefault();
+        void handleRecognizeScreenshotRef.current(imgFile);
+      }
+    };
+
+    window.addEventListener('paste', onWindowPaste);
+    return () => {
+      window.removeEventListener('paste', onWindowPaste);
+    };
+  }, [isBetaBuild]);
 
   const layersById = useMemo(() => {
     const map: Record<string, NumberingConfig> = {};
@@ -783,14 +972,97 @@ export function MassFolderCreator({
               </div>
             </div>
 
-            {/* Textarea Well */}
-            <div className="p-4 space-y-3">
+            {/* Textarea Well (Supports Ctrl+V & Drag-and-Drop Image OCR in Beta) */}
+            <div
+              onDragEnter={(e) => {
+                if (!isBetaBuild) return;
+                if (e.dataTransfer?.types?.includes('Files')) {
+                  e.preventDefault();
+                  dragCounterRef.current += 1;
+                  setIsDraggingImage(true);
+                }
+              }}
+              onDragOver={(e) => {
+                if (!isBetaBuild) return;
+                if (e.dataTransfer?.types?.includes('Files')) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                  if (!isDraggingImage) setIsDraggingImage(true);
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!isBetaBuild) return;
+                if (e.dataTransfer?.types?.includes('Files')) {
+                  dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+                  if (dragCounterRef.current === 0) {
+                    setIsDraggingImage(false);
+                  }
+                }
+              }}
+              onDrop={(e) => {
+                dragCounterRef.current = 0;
+                setIsDraggingImage(false);
+                if (!isBetaBuild) return;
+                const file = e.dataTransfer?.files?.[0];
+                if (file) {
+                  e.preventDefault();
+                  void handleRecognizeScreenshot(file);
+                }
+              }}
+              className="p-4 space-y-3 relative"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-[var(--fc-muted)] tabular-nums">
                   {isEn ? 'Detected items:' : 'Розпізнано елементів:'}{' '}
                   <strong className="text-[var(--fc-accent)]">{parsedNames.length}</strong>
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {isBetaBuild && (
+                    <>
+                      <input
+                        ref={screenshotInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/bmp,image/gif"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            void handleRecognizeScreenshot(file);
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => screenshotInputRef.current?.click()}
+                        disabled={isOcrLoading}
+                        title={
+                          isEn
+                            ? 'Recognize folder names from screenshot (Ctrl+V or drag & drop image)'
+                            : 'Розпізнати назви папок зі скріншоту (Ctrl+V або перетягніть зображення)'
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 rounded transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                      >
+                        {isOcrLoading ? (
+                          <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Camera className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isOcrLoading
+                            ? isEn
+                              ? 'Scanning...'
+                              : 'Розпізнавання...'
+                            : isEn
+                            ? 'From screenshot'
+                            : 'Зі скріншоту'}
+                        </span>
+                        <span className="px-1 py-0 text-[9px] font-mono uppercase bg-amber-500/25 rounded-sm">
+                          beta
+                        </span>
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -830,6 +1102,9 @@ export function MassFolderCreator({
                       setRawInput('');
                       setManualEdits({});
                       setRemovedIndices({});
+                      setOcrRecognizedFolders(null);
+                      setOcrError(null);
+                      setScreenshotThumbUrl(null);
                     }}
                     title={isEn ? 'Clear input' : 'Очистити поле'}
                     className="inline-flex items-center gap-1 px-2 py-1 text-xs text-[var(--fc-muted)] hover:text-red-500 hover:bg-[var(--fc-surface)] rounded transition-colors whitespace-nowrap shrink-0"
@@ -840,31 +1115,146 @@ export function MassFolderCreator({
                 </div>
               </div>
 
-              <textarea
-                value={rawInput}
-                onChange={(e) => {
-                  setRawInput(e.target.value);
-                  setManualEdits({});
-                  setRemovedIndices({});
-                }}
-                rows={9}
-                aria-label={isEn ? 'Folder names list' : 'Список назв папок'}
-                placeholder={
-                  isEn
-                    ? `Paste folder names:\nDocuments\nPhotos\nVideos\n\nor comma-separated:\nFolder1, Folder2, Folder3`
-                    : `Вставте назви папок:\nДокументи\nФотографії\nВідео\n\nабо через кому:\nПапка1, Папка2, Папка3`
-                }
-                style={{
-                  backgroundColor: 'var(--fc-well)',
-                  borderColor: 'var(--fc-border)',
-                  color: 'var(--fc-text)',
-                }}
-                className="w-full p-3.5 text-sm font-mono leading-relaxed border focus:border-[var(--fc-accent)] rounded placeholder:text-[var(--fc-placeholder)] focus:outline-none resize-y min-h-[190px]"
-              />
-              <p className="text-xs text-[var(--fc-subtle)]">
-                {isEn ? 'Nested subfolders supported via slash, e.g.:' : 'Підтримуються підпапки через скісну риску, наприклад:'}{' '}
-                <code className="font-mono text-[var(--fc-accent)]">{isEn ? 'Project/Layout' : 'Проєкт/Макет'}</code>
-              </p>
+              {/* Screenshot Preview / Pending Replace-Append / Error Banner */}
+              {(screenshotThumbUrl || ocrError || isOcrLoading) && (
+                <div className="p-2.5 bg-[var(--fc-well)] border border-[var(--fc-border)] rounded flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {screenshotThumbUrl && (
+                      <img
+                        src={screenshotThumbUrl}
+                        alt={isEn ? 'Screenshot preview' : 'Попередній перегляд скріншоту'}
+                        className="w-11 h-11 object-cover rounded border border-[var(--fc-border)] shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0 text-xs">
+                      {isOcrLoading ? (
+                        <div className="flex items-center gap-1.5 text-[var(--fc-accent)] font-medium">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                          <span>
+                            {isEn ? 'Reading folder names from screenshot...' : 'Зчитування назв папок зі скріншоту...'}
+                          </span>
+                        </div>
+                      ) : ocrError ? (
+                        <div className="text-amber-400 leading-snug">{ocrError}</div>
+                      ) : ocrRecognizedFolders ? (
+                        <div className="text-[var(--fc-text)] font-medium">
+                          {isEn
+                            ? `Recognized ${ocrRecognizedFolders.length} folder lines`
+                            : `Розпізнано ${ocrRecognizedFolders.length} рядків із назвами папок`}
+                        </div>
+                      ) : (
+                        <div className="text-[var(--fc-muted)]">
+                          {isEn ? 'Screenshot scanned into folder list' : 'Скріншот розпізнано у список папок'}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {ocrRecognizedFolders && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => applyRecognizedFolders(ocrRecognizedFolders, 'replace')}
+                          style={{ backgroundColor: 'var(--fc-primary-btn)' }}
+                          className="px-2.5 py-1 text-xs font-semibold text-white rounded hover:brightness-110 transition-all"
+                        >
+                          {isEn ? 'Replace list' : 'Замінити'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyRecognizedFolders(ocrRecognizedFolders, 'append')}
+                          style={{ backgroundColor: 'var(--fc-create-btn)' }}
+                          className="px-2.5 py-1 text-xs font-semibold text-white rounded hover:brightness-110 transition-all"
+                        >
+                          {isEn ? 'Append' : 'Додати'}
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScreenshotThumbUrl(null);
+                        setOcrRecognizedFolders(null);
+                        setOcrError(null);
+                      }}
+                      title={isEn ? 'Dismiss' : 'Прибрати'}
+                      aria-label={isEn ? 'Dismiss screenshot banner' : 'Прибрати панель скріншоту'}
+                      className="p-1 text-[var(--fc-subtle)] hover:text-[var(--fc-text)] rounded"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="relative">
+                <textarea
+                  value={rawInput}
+                  onChange={(e) => {
+                    setRawInput(e.target.value);
+                    setManualEdits({});
+                    setRemovedIndices({});
+                  }}
+                  rows={9}
+                  aria-label={isEn ? 'Folder names list' : 'Список назв папок'}
+                  placeholder={
+                    isBetaBuild
+                      ? isEn
+                        ? `Paste folder names:\nDocuments\nPhotos\nVideos\n\nor press Ctrl+V / drop a screenshot here`
+                        : `Вставте назви папок:\nДокументи\nФотографії\nВідео\n\nабо натисніть Ctrl+V / перетягніть скріншот сюди`
+                      : isEn
+                      ? `Paste folder names:\nDocuments\nPhotos\nVideos`
+                      : `Вставте назви папок:\nДокументи\nФотографії\nВідео`
+                  }
+                  style={{
+                    backgroundColor: 'var(--fc-well)',
+                    borderColor: isDraggingImage ? 'var(--fc-accent)' : 'var(--fc-border)',
+                    color: 'var(--fc-text)',
+                  }}
+                  className="w-full p-3.5 text-sm font-mono leading-relaxed border focus:border-[var(--fc-accent)] rounded placeholder:text-[var(--fc-placeholder)] focus:outline-none resize-y min-h-[190px]"
+                />
+
+                {isBetaBuild && isDraggingImage && (
+                  <div
+                    style={{
+                      backgroundColor: 'var(--fc-well)',
+                      borderColor: 'var(--fc-accent)',
+                    }}
+                    className="pointer-events-none absolute inset-0 z-20 rounded border-2 border-dashed flex flex-col items-center justify-center gap-2 text-center p-4 bg-opacity-95"
+                  >
+                    <Camera className="w-7 h-7 text-[var(--fc-accent)]" aria-hidden="true" />
+                    <div className="text-sm font-semibold text-[var(--fc-text)]">
+                      {isEn
+                        ? 'Drop screenshot here to recognize text'
+                        : 'Відпустіть скріншот для розпізнавання тексту'}
+                    </div>
+                    <div className="text-xs text-[var(--fc-subtle)]">
+                      PNG, JPG, WEBP, BMP, GIF
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {isBetaBuild ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--fc-subtle)]">
+                  <span>
+                    {isEn
+                      ? 'Nested subfolders via slash (e.g. Project/Layout)'
+                      : 'Підпапки через скісну риску (Проєкт/Макет)'}
+                  </span>
+                  <span className="text-[var(--fc-accent)]">
+                    {isEn
+                      ? 'Ctrl+V or drag & drop image here'
+                      : 'Ctrl+V або перетягніть зображення в цю область'}
+                  </span>
+                </div>
+              ) : (
+                <p className="text-xs text-[var(--fc-subtle)]">
+                  {isEn
+                    ? 'Nested subfolders via slash (e.g. Project/Layout)'
+                    : 'Підпапки через скісну риску (Проєкт/Макет)'}
+                </p>
+              )}
             </div>
 
             {/* Numbering Configuration Section */}
@@ -1849,7 +2239,7 @@ export function MassFolderCreator({
             </span>
           </div>
           <span className="font-mono text-[var(--fc-muted)] tabular-nums shrink-0">
-            v{APP_VERSION} · {APP_LAST_UPDATED}
+            v{APP_VERSION} ({APP_RELEASE_CHANNEL === 'beta' ? (isEn ? 'Beta' : 'Бета') : isEn ? 'Stable' : 'Стабільна'}) · {APP_LAST_UPDATED}
           </span>
         </section>
       </div>

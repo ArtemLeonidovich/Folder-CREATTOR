@@ -1,9 +1,11 @@
 {
-  "version": "1.0.17",
-  "tag": "v1.0.17",
-  "name": "FolderCreator Portable v1.0.17",
-  "publishedAt": "06.12.2026, 01:22",
-  "notes": "Додано перемикач мови UA / EN з прапорами біля кнопки налаштувань та повну англійську локалізацію інтерфейсу.",
-  "url": "/FolderCreator.exe",
-  "zipAvailable": true
+  "version": "1.0.18-beta.2",
+  "tag": "v1.0.18-beta.2",
+  "channel": "beta",
+  "stable": false,
+  "prerelease": true,
+  "name": "FolderCreator Portable v1.0.18-beta.2 (Beta)",
+  "publishedAt": "06.12.2026, 02:26",
+  "notes": "Бета-збірка v1.0.18-beta.2: перемикання оновлень між бета і стабільним каналами, вставка скріншотів через Ctrl+V та перетягування файлу зображення для OCR.",
+  "exeUrl": "/FolderCreator.exe"
 }

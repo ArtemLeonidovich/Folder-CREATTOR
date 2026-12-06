@@ -72,6 +72,7 @@ export default function App() {
         themeMode,
         language,
         autoCheckUpdates: parsed.autoCheckUpdates ?? DEFAULT_APP_SETTINGS.autoCheckUpdates,
+        useBetaChannel: parsed.useBetaChannel ?? DEFAULT_APP_SETTINGS.useBetaChannel,
         colors: {
           ...APP_THEMES[themeMode].colors,
           ...(parsed.colors || {}),
@@ -186,11 +187,17 @@ export default function App() {
   useEffect(() => {
     if (!settings.autoCheckUpdates) return;
     let cancelled = false;
-    checkOfficialGithubRelease().then((res) => {
+    checkOfficialGithubRelease(settings.useBetaChannel).then((res) => {
       if (cancelled) return;
       if (res.ok && res.releaseInfo) {
         setStartupReleaseInfo(res.releaseInfo);
-        if (res.releaseInfo.isNewer) {
+        if (res.releaseInfo.isChannelSwitch) {
+          showNotice(
+            settings.language === 'en'
+              ? `Switch to ${res.releaseInfo.channel} (${res.releaseInfo.tag}) available in Settings`
+              : `Доступний перехід на ${res.releaseInfo.channel === 'stable' ? 'стабільну' : 'бета'} версію (${res.releaseInfo.tag}) у Налаштуваннях`
+          );
+        } else if (res.releaseInfo.isNewer) {
           showNotice(
             settings.language === 'en'
               ? `Update ${res.releaseInfo.tag} is available in Settings`
@@ -202,7 +209,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [settings.autoCheckUpdates, settings.language, showNotice]);
+  }, [settings.autoCheckUpdates, settings.useBetaChannel, settings.language, showNotice]);
 
   const handleSyncExternalFolders = useCallback(
     (drive: string, subPath: string, folders: string[]) => {
@@ -495,6 +502,7 @@ export default function App() {
         settings={settings}
         onChangeSettings={setSettings}
         initialReleaseInfo={startupReleaseInfo}
+        onNotify={showNotice}
         onClose={() => setIsSettingsOpen(false)}
       />
 

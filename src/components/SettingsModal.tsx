@@ -17,6 +17,7 @@ import {
   APP_DEVELOPER,
   APP_LAST_UPDATED,
   APP_LOGO_PATH,
+  APP_RELEASE_CHANNEL,
   APP_THEMES,
   APP_THEME_LIST,
   APP_VERSION,
@@ -34,6 +35,7 @@ interface SettingsModalProps {
   settings: AppSettings;
   onChangeSettings: (next: AppSettings) => void;
   initialReleaseInfo?: GithubReleaseInfo | null;
+  onNotify?: (msg: string) => void;
   onClose: () => void;
 }
 
@@ -61,6 +63,7 @@ export function SettingsModal({
   settings,
   onChangeSettings,
   initialReleaseInfo = null,
+  onNotify,
   onClose,
 }: SettingsModalProps) {
   const [interfaceOpen, setInterfaceOpen] = useState(false);
@@ -89,6 +92,9 @@ export function SettingsModal({
   if (!isOpen) return null;
   const isEn = settings.language === 'en';
 
+  const isBetaBuild = APP_RELEASE_CHANNEL === 'beta';
+  const channelLabel = isBetaBuild ? (isEn ? 'Beta' : 'Бета') : isEn ? 'Stable' : 'Стабільна';
+
   const updateColor = (key: keyof PanelColors, value: string) => {
     onChangeSettings({
       ...settings,
@@ -107,11 +113,12 @@ export function SettingsModal({
     });
   };
 
-  const handleCheckUpdates = async () => {
+  const handleCheckUpdates = async (betaOverride?: boolean) => {
     manualCheckedRef.current = true;
     setChecking(true);
     setErrorMsg(null);
-    const res = await checkOfficialGithubRelease();
+    const useBeta = betaOverride ?? settings.useBetaChannel;
+    const res = await checkOfficialGithubRelease(useBeta);
     if (res.ok && res.releaseInfo) {
       setReleaseInfo(res.releaseInfo);
     } else {
@@ -122,6 +129,17 @@ export function SettingsModal({
       );
     }
     setChecking(false);
+  };
+
+  const handleSwitchBetaChannel = (nextBeta: boolean) => {
+    if (settings.useBetaChannel === nextBeta) return;
+    onChangeSettings({
+      ...settings,
+      useBetaChannel: nextBeta,
+    });
+    if (updateOpen) {
+      void handleCheckUpdates(nextBeta);
+    }
   };
 
   const handleToggleUpdateSection = () => {
@@ -138,7 +156,7 @@ export function SettingsModal({
     try {
       let info = releaseInfo;
       if (!info) {
-        const res = await checkOfficialGithubRelease();
+        const res = await checkOfficialGithubRelease(settings.useBetaChannel);
         if (res.ok && res.releaseInfo) {
           info = res.releaseInfo;
           setReleaseInfo(info);
@@ -150,7 +168,7 @@ export function SettingsModal({
           return;
         }
       }
-      if (info.exeDownloadUrl && info.isNewer) {
+      if (info.exeDownloadUrl && (info.isNewer || info.isChannelSwitch)) {
         try {
           const resp = await fetch(info.exeDownloadUrl, { cache: 'no-store' });
           if (resp.ok) {
@@ -163,6 +181,15 @@ export function SettingsModal({
             a.click();
             a.remove();
             setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+            onNotify?.(
+              info.isChannelSwitch
+                ? isEn
+                  ? `Downloaded ${info.channel === 'stable' ? 'Stable' : 'Beta'} FolderCreator.exe (${info.tag})`
+                  : `Завантажено ${info.channel === 'stable' ? 'стабільну' : 'бета'} версію FolderCreator.exe (${info.tag})`
+                : isEn
+                ? `Downloaded update FolderCreator.exe (${info.tag})`
+                : `Завантажено оновлення FolderCreator.exe (${info.tag})`
+            );
             return;
           }
         } catch {
@@ -197,6 +224,18 @@ export function SettingsModal({
               {isEn ? 'Application Settings' : 'Налаштування програми'}
             </h2>
             <span className="font-mono text-xs text-[var(--fc-accent)]">v{APP_VERSION}</span>
+            <span
+              style={
+                isBetaBuild
+                  ? { color: '#FDE68A', borderColor: 'rgba(245, 158, 11, 0.7)' }
+                  : { color: 'var(--fc-status-ok-text)', borderColor: 'var(--fc-create-btn)' }
+              }
+              className={`px-1.5 py-0.5 text-[11px] font-semibold border rounded ${
+                isBetaBuild ? 'bg-amber-500/15' : 'bg-[#5BA32B]/15'
+              }`}
+            >
+              {channelLabel}
+            </span>
           </div>
           <button
             type="button"
@@ -471,8 +510,8 @@ export function SettingsModal({
                   </div>
                   <div className="text-[11px] text-[var(--fc-subtle)]">
                     {isEn
-                      ? `Version v${APP_VERSION} · Auto-update ${settings.autoCheckUpdates ? 'enabled' : 'disabled'}`
-                      : `Версія v${APP_VERSION} · Автоматичне оновлення ${settings.autoCheckUpdates ? 'увімкнено' : 'вимкнено'}`}
+                      ? `Version v${APP_VERSION} (${channelLabel}) · ${settings.useBetaChannel ? 'Beta channel' : 'Stable channel'} · Auto-update ${settings.autoCheckUpdates ? 'on' : 'off'}`
+                      : `Версія v${APP_VERSION} (${channelLabel}) · Канал: ${settings.useBetaChannel ? 'Бета' : 'Стабільна'} · Автооновлення ${settings.autoCheckUpdates ? 'увімкнено' : 'вимкнено'}`}
                   </div>
                 </div>
               </div>
@@ -533,14 +572,102 @@ export function SettingsModal({
                     </button>
                   </div>
 
+                  {/* Use Beta Version / Channel Switcher */}
+                  <div className="p-3 bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded space-y-2.5">
+                    <div className="flex items-center justify-between gap-4">
+                      <div>
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--fc-text)]">
+                          <span>{isEn ? 'Use beta version' : 'Використовувати бета версію'}</span>
+                          <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-amber-500/15 border border-amber-500/50 text-amber-300 rounded">
+                            beta
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--fc-subtle)] mt-0.5">
+                          {isEn
+                            ? 'Switch update channel between Stable and Beta branches anytime'
+                            : 'Перемикайте канал оновлень між стабільною та бета версіями у будь-який момент'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.useBetaChannel}
+                        aria-label={isEn ? 'Use beta version' : 'Використовувати бета версію'}
+                        onClick={() => handleSwitchBetaChannel(!settings.useBetaChannel)}
+                        style={
+                          settings.useBetaChannel
+                            ? { backgroundColor: '#D97706', borderColor: '#F59E0B' }
+                            : undefined
+                        }
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                          settings.useBetaChannel
+                            ? ''
+                            : 'bg-[var(--fc-surface)] border-[var(--fc-border)]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-200 ${
+                            settings.useBetaChannel ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--fc-border)]/60">
+                      <span className="text-[11px] text-[var(--fc-muted)]">
+                        {isEn ? 'Target update channel:' : 'Цільовий канал оновлень:'}
+                      </span>
+                      <div
+                        role="group"
+                        aria-label={isEn ? 'Target update channel' : 'Цільовий канал оновлень'}
+                        className="inline-flex items-center p-0.5 bg-[var(--fc-well)] border border-[var(--fc-border)] rounded"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchBetaChannel(false)}
+                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-sm transition-colors ${
+                            !settings.useBetaChannel
+                              ? 'bg-[#5BA32B] text-white'
+                              : 'text-[var(--fc-subtle)] hover:text-[var(--fc-text)]'
+                          }`}
+                        >
+                          {isEn ? 'Stable' : 'Стабільна'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchBetaChannel(true)}
+                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-sm transition-colors ${
+                            settings.useBetaChannel
+                              ? 'bg-amber-600 text-white'
+                              : 'text-[var(--fc-subtle)] hover:text-[var(--fc-text)]'
+                          }`}
+                        >
+                          {isEn ? 'Beta' : 'Бета'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Version and Check button */}
                   <div className="p-3.5 bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded flex flex-wrap items-center justify-between gap-4">
                     <div className="space-y-0.5">
                       <div className="text-[11px] text-[var(--fc-subtle)]">
                         {isEn ? 'Current version' : 'Поточна версія програми'}
                       </div>
-                      <div className="font-mono text-sm font-bold text-[var(--fc-text)]">
-                        v{APP_VERSION}{' '}
+                      <div className="font-mono text-sm font-bold text-[var(--fc-text)] flex flex-wrap items-center gap-2">
+                        <span>v{APP_VERSION}</span>
+                        <span
+                          style={
+                            isBetaBuild
+                              ? { color: '#FDE68A', borderColor: 'rgba(245, 158, 11, 0.7)' }
+                              : { color: 'var(--fc-status-ok-text)', borderColor: 'var(--fc-create-btn)' }
+                          }
+                          className={`font-sans px-1.5 py-0.5 text-[11px] font-semibold border rounded ${
+                            isBetaBuild ? 'bg-amber-500/15' : 'bg-[#5BA32B]/15'
+                          }`}
+                        >
+                          {channelLabel}
+                        </span>
                         <span className="text-xs font-normal text-[var(--fc-subtle)]">
                           · {isEn ? 'updated' : 'апдейт'} {APP_LAST_UPDATED}
                         </span>
@@ -549,7 +676,9 @@ export function SettingsModal({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={handleCheckUpdates}
+                        onClick={() => {
+                          void handleCheckUpdates();
+                        }}
                         disabled={checking || updating}
                         style={{ backgroundColor: 'var(--fc-primary-btn)' }}
                         className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-60 rounded transition-all whitespace-nowrap shrink-0"
@@ -583,6 +712,14 @@ export function SettingsModal({
                             ? isEn
                               ? 'Updating...'
                               : 'Оновлення...'
+                            : releaseInfo?.isChannelSwitch
+                            ? releaseInfo.channel === 'stable'
+                              ? isEn
+                                ? 'Switch to Stable'
+                                : 'Перейти на стабільну'
+                              : isEn
+                              ? 'Switch to Beta'
+                              : 'Перейти на бета'
                             : isEn
                             ? 'Update'
                             : 'Оновити'}
@@ -608,7 +745,7 @@ export function SettingsModal({
                   {releaseInfo && (
                     <div
                       className={`p-3.5 rounded border space-y-2 ${
-                        releaseInfo.isNewer
+                        releaseInfo.isNewer || releaseInfo.isChannelSwitch
                           ? 'bg-[#5BA32B]/15 border-[#5BA32B]/60'
                           : 'bg-[var(--fc-left-panel)] border-[var(--fc-border)]'
                       }`}
@@ -617,12 +754,22 @@ export function SettingsModal({
                         <div className="flex items-center gap-2 text-xs font-semibold text-[var(--fc-text)]">
                           <CheckCircle2
                             className={`w-4 h-4 ${
-                              releaseInfo.isNewer ? 'text-[#5BA32B]' : 'text-[var(--fc-accent)]'
+                              releaseInfo.isNewer || releaseInfo.isChannelSwitch
+                                ? 'text-[#5BA32B]'
+                                : 'text-[var(--fc-accent)]'
                             }`}
                             aria-hidden="true"
                           />
                           <span>
-                            {releaseInfo.isNewer
+                            {releaseInfo.isChannelSwitch
+                              ? releaseInfo.channel === 'stable'
+                                ? isEn
+                                  ? `Stable channel ready: ${releaseInfo.tag} (switch from beta)`
+                                  : `Готово до переходу на стабільну версію: ${releaseInfo.tag}`
+                                : isEn
+                                ? `Beta channel ready: ${releaseInfo.tag} (switch from stable)`
+                                : `Готово до переходу на бета-версію: ${releaseInfo.tag}`
+                              : releaseInfo.isNewer
                               ? isEn
                                 ? `Update available: ${releaseInfo.tag}`
                                 : `Доступне оновлення: ${releaseInfo.tag}`
@@ -666,7 +813,19 @@ export function SettingsModal({
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-60 rounded transition-all"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{isEn ? 'Update' : 'Оновити'}</span>
+                        <span>
+                          {releaseInfo.isChannelSwitch
+                            ? releaseInfo.channel === 'stable'
+                              ? isEn
+                                ? 'Switch to Stable'
+                                : 'Перейти на стабільну'
+                              : isEn
+                              ? 'Switch to Beta'
+                              : 'Перейти на бета'
+                            : isEn
+                            ? 'Update'
+                            : 'Оновити'}
+                        </span>
                       </button>
                     </div>
                   )}
@@ -706,7 +865,7 @@ export function SettingsModal({
                     FolderCreator Portable
                   </span>
                   <span className="font-mono text-xs text-[var(--fc-accent)]">
-                    {isEn ? `Version ${APP_VERSION}` : `Версія ${APP_VERSION}`}
+                    {isEn ? `Version ${APP_VERSION} · ${channelLabel}` : `Версія ${APP_VERSION} · ${channelLabel}`}
                   </span>
                 </div>
                 <p className="text-[var(--fc-muted)] leading-relaxed">
@@ -732,7 +891,7 @@ export function SettingsModal({
         {/* Footer */}
         <div className="px-5 py-3 bg-[var(--fc-shell)] border-t border-[var(--fc-border)] flex items-center justify-between gap-3">
           <span className="text-xs text-[var(--fc-subtle)]">
-            {APP_DEVELOPER} · v{APP_VERSION}
+            {APP_DEVELOPER} · v{APP_VERSION} ({channelLabel})
           </span>
           <button
             type="button"

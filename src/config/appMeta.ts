@@ -1,5 +1,7 @@
-export const APP_VERSION = '1.0.17';
-export const APP_LAST_UPDATED = '06.12.2026, 01:22';
+export const APP_VERSION = '1.0.18-beta.2';
+export const APP_RELEASE_CHANNEL = 'beta' as const;
+export const APP_STABLE_VERSION = '1.0.17';
+export const APP_LAST_UPDATED = '06.12.2026, 02:26';
 export const APP_DEVELOPER = 'Developed by Artem Leonidovych';
 export const OFFICIAL_GITHUB_REPO = 'ArtemLeonidovich/Folder-CREATTOR';
 export const OFFICIAL_GITHUB_REPOS = [
@@ -56,6 +58,7 @@ export interface AppSettings {
   themeMode: AppThemeMode;
   language: AppLanguage;
   autoCheckUpdates: boolean;
+  useBetaChannel: boolean;
   colors: PanelColors;
 }
 
@@ -234,5 +237,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   themeMode: 'dark',
   language: 'uk',
   autoCheckUpdates: true,
+  useBetaChannel: true,
   colors: { ...DEFAULT_PANEL_COLORS },
 };

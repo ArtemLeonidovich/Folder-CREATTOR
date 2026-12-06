@@ -4,7 +4,7 @@ import {
   FOLDER_CREATOR_EXE_SHA256,
   FOLDER_CREATOR_EXE_SIZE,
 } from '../assets/folderCreatorExeBase64';
-import { AppLanguage } from '../config/appMeta';
+import { APP_RELEASE_CHANNEL, AppLanguage, APP_VERSION } from '../config/appMeta';
 import {
   BUILD_PORTABLE_BAT,
   CSHARP_PORTABLE_SOURCE,
@@ -98,6 +98,10 @@ export function PortableExeView({ language = 'uk', onNotify }: PortableExeViewPr
             </p>
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fc-subtle)] pt-1 font-mono">
               <span>Windows 7/10/11 (x64)</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                v{APP_VERSION} ({APP_RELEASE_CHANNEL === 'beta' ? (isEn ? 'Beta' : 'Бета') : isEn ? 'Stable' : 'Стабільна'})
+              </span>
               <span aria-hidden="true">·</span>
               <span>
                 {FOLDER_CREATOR_EXE_SIZE.toLocaleString(isEn ? 'en-US' : 'uk-UA')} {isEn ? 'bytes' : 'байт'}

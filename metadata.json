@@ -2,5 +2,7 @@
   "name": "FolderCreator",
   "description": "Інструмент у стилі Steam для масового створення папок у Windows зі списку або через кому з нумерацією, вибором диска та попереднім переглядом.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

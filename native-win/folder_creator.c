@@ -13,14 +13,18 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <winhttp.h>
+#include <ctype.h>
 #include <wchar.h>
 #include <wctype.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION             L"1.0.17"
-#define APP_LAST_UPDATED        L"06.12.2026, 01:22"
+#define APP_VERSION             L"1.0.18-beta.2"
+#define APP_IS_BETA             true
+#define APP_CHANNEL_UK          L"Бета"
+#define APP_CHANNEL_EN          L"Beta"
+#define APP_LAST_UPDATED        L"06.12.2026, 02:26"
 #define APP_DEVELOPER           L"Developed by Artem Leonidovych"
 #define OFFICIAL_GH_REPO        L"ArtemLeonidovich/Folder-CREATTOR"
 #define SHARED_APP_HOST         L"ais-pre-jffvusxiawrt6tpswe5lg4-683879644881.europe-west1.run.app"
@@ -28,6 +32,7 @@
 #define WM_APP_MANUAL_UPD_DONE  (WM_APP + 2)
 #define WM_APP_APPLY_UPD_DONE   (WM_APP + 3)
 #define WM_APP_COL_REORDER      (WM_APP + 4)
+#define WM_APP_OCR_DONE         (WM_APP + 5)
 
 #define MAX_NUM_LAYERS          12
 #define SEG_FOLDER              0
@@ -56,6 +61,7 @@ static COLORREF g_colMuted      = RGB(172, 178, 184);
 static int g_uiScale = 100; // 85, 100, 115, 130
 static int g_lang = 0;      // 0 = UA, 1 = EN
 static bool g_autoUpdate = true;
+static bool g_useBeta = true;
 static wchar_t g_iniPath[MAX_PATH] = L"";
 static HBITMAP g_bmpLogoSm = NULL;
 static HBITMAP g_bmpLogoCard = NULL;
@@ -79,6 +85,7 @@ enum {
     IDC_BTN_SAMPLE_LIST,
     IDC_BTN_SAMPLE_COMMA,
     IDC_BTN_CLEAR,
+    IDC_BTN_OCR_IMG,
     IDC_EDIT_INPUT,
 
     IDC_CMB_NUM_MODE,
@@ -119,6 +126,7 @@ enum {
     IDC_SET_COL_GREEN,
     IDC_SET_RESET,
     IDC_SET_AUTO_UPD,
+    IDC_SET_USE_BETA,
     IDC_UPD_CHECK,
     IDC_UPD_STATUS,
     IDC_UPD_APPLY,
@@ -164,7 +172,7 @@ static HBRUSH g_brBorder = NULL;
 static HWND g_btnLangUk, g_btnLangEn, g_btnSettings;
 
 // Left controls
-static HWND g_lblLeftHdr, g_cmbDelim, g_btnSampleList, g_btnSampleComma, g_btnClear, g_editInput;
+static HWND g_lblLeftHdr, g_cmbDelim, g_btnSampleList, g_btnSampleComma, g_btnClear, g_btnOcrImg, g_editInput;
 static HWND g_lblNumHdr, g_lblNumMode, g_cmbNumMode, g_btnAddLayer;
 static HWND g_lblLayers, g_cmbLayers, g_btnDelLayer;
 static HWND g_lblStart, g_editStart, g_lblStep, g_editStep, g_lblDigits, g_cmbDigits;
@@ -180,6 +188,8 @@ static int g_segOrderCount = 1;
 static int g_lastColOrder[MAX_NUM_LAYERS + 2];
 static int g_lastColOrderCount = -1;
 static WNDPROC g_origListProc = NULL;
+static WNDPROC g_origEditInputProc = NULL;
+static bool g_ocrRunning = false;
 
 // Right controls
 static HWND g_lblRightHdr, g_lblDrive, g_cmbDrive, g_lblSubPath, g_editSubPath, g_btnBrowse;
@@ -329,6 +339,7 @@ static void save_ini_settings(void) {
     _snwprintf(buf, 63, L"%d", g_lang);
     WritePrivateProfileStringW(L"Settings", L"Language", buf, g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"AutoUpdate", g_autoUpdate ? L"1" : L"0", g_iniPath);
+    WritePrivateProfileStringW(L"Settings", L"UseBeta", g_useBeta ? L"1" : L"0", g_iniPath);
 
     struct { const wchar_t *k; COLORREF c; } cols[] = {
         { L"ColShell", g_colShell },
@@ -362,6 +373,7 @@ static void load_ini_settings(void) {
     g_lang = (lang == 1) ? 1 : 0;
 
     g_autoUpdate = GetPrivateProfileIntW(L"Settings", L"AutoUpdate", 1, g_iniPath) != 0;
+    g_useBeta = GetPrivateProfileIntW(L"Settings", L"UseBeta", 1, g_iniPath) != 0;
 
     g_colShell      = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColShell",      (int)g_colShell,      g_iniPath);
     g_colCanvas     = (COLORREF)GetPrivateProfileIntW(L"Settings", L"ColCanvas",     (int)g_colCanvas,     g_iniPath);
@@ -1409,7 +1421,9 @@ static void layout_controls(int W, int H) {
     int lw = leftW - pad * 2;
 
     // Left Panel Controls
-    MoveWindow(g_lblLeftHdr, lx, contentY + sc(10), lw, sc(20), TRUE);
+    int ocrW = sc(96);
+    MoveWindow(g_lblLeftHdr, lx, contentY + sc(10), lw - ocrW - sc(8), sc(20), TRUE);
+    MoveWindow(g_btnOcrImg, lx + lw - ocrW, contentY + sc(7), ocrW, sc(24), TRUE);
     int row1Y = contentY + sc(36);
     int clearW = sc(72);
     int commaW = sc(78);
@@ -1585,14 +1599,15 @@ static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
     bool isLangActive = (isLangUk && g_lang == 0) || (isLangEn && g_lang == 1);
 
     bool isCreate = (dis->CtlID == IDC_BTN_CREATE);
+    bool isOcrBtn = (dis->CtlID == IDC_BTN_OCR_IMG);
     bool isDisabled = (dis->itemState & ODS_DISABLED) != 0;
     bool isPressed = (dis->itemState & ODS_SELECTED) != 0;
 
-    COLORREF bg = isCreate ? g_colGreen : (isLangBtn ? (isLangActive ? g_colSurface : g_colWell) : g_colSurface);
+    COLORREF bg = isCreate ? g_colGreen : (isOcrBtn ? (g_themeMode == 0 ? RGB(58, 42, 16) : RGB(254, 243, 199)) : (isLangBtn ? (isLangActive ? g_colSurface : g_colWell) : g_colSurface));
     if (isPressed) bg = isCreate ? (g_themeMode == 0 ? RGB(78, 142, 36) : RGB(13, 104, 48)) : g_colBorder;
     if (isDisabled) bg = (g_themeMode == 0) ? RGB(28, 38, 50) : RGB(229, 231, 235);
 
-    COLORREF fg = isCreate ? RGB(255, 255, 255) : g_colCyan;
+    COLORREF fg = isCreate ? RGB(255, 255, 255) : (isOcrBtn ? (g_themeMode == 0 ? RGB(253, 230, 138) : RGB(146, 64, 14)) : g_colCyan);
     if (isLangBtn) {
         fg = isLangActive ? g_colCyan : g_colMuted;
     } else if (dis->CtlID == IDC_BTN_CLEAR || dis->CtlID == IDC_BTN_RESET_EDITS || dis->CtlID == IDC_BTN_DEL_ROW) {
@@ -1606,7 +1621,7 @@ static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
     FillRect(dis->hDC, &dis->rcItem, hbr);
     DeleteObject(hbr);
 
-    COLORREF brdCol = isCreate ? g_colGreen : ((isLangBtn && isLangActive) ? g_colCyan : g_colBorder);
+    COLORREF brdCol = isCreate ? g_colGreen : (isOcrBtn ? RGB(217, 119, 6) : ((isLangBtn && isLangActive) ? g_colCyan : g_colBorder));
     HPEN pen = CreatePen(PS_SOLID, 1, brdCol);
     HPEN oldPen = (HPEN)SelectObject(dis->hDC, pen);
     HBRUSH oldBr = (HBRUSH)SelectObject(dis->hDC, GetStockObject(NULL_BRUSH));
@@ -1690,7 +1705,7 @@ static void rebuild_fonts_and_brushes(void) {
 static void apply_fonts_to_all(void) {
     HWND uiCtls[] = {
         g_btnLangUk, g_btnLangEn, g_btnSettings,
-        g_cmbDelim, g_btnSampleList, g_btnSampleComma, g_btnClear,
+        g_cmbDelim, g_btnSampleList, g_btnSampleComma, g_btnClear, g_btnOcrImg,
         g_lblNumMode, g_cmbNumMode, g_btnAddLayer, g_lblLayers, g_cmbLayers, g_btnDelLayer,
         g_lblStart, g_lblStep, g_lblDigits,
         g_lblWord, g_editWord, g_lblPos, g_cmbPos, g_lblSep,
@@ -1789,11 +1804,13 @@ static wchar_t g_remoteReleaseUrl[512] = L"";
 static wchar_t g_remoteExeUrl[512] = L"";
 static wchar_t g_remoteFallbackExeUrl[512] = L"";
 static bool    g_hasNewerUpdate = false;
+static bool    g_isChannelSwitch = false;
 static wchar_t g_startupUpdateBanner[256] = L"";
 
 typedef struct {
     bool ok;
     bool hasNewer;
+    bool isChannelSwitch;
     bool autoApply;
     wchar_t status[512];
     wchar_t releaseUrl[512];
@@ -1964,8 +1981,48 @@ static bool winhttp_get_url(const wchar_t *fullUrl, const wchar_t *acceptHdr,
                            outStatusCode, outBuf, outLen, NULL, 0);
 }
 
-static void parse_semver_w(const wchar_t *s, int *maj, int *min, int *pat) {
+static int compare_pre_str_ascii(const char *pa, const char *pb) {
+    bool aPre = (pa && pa[0] != '\0');
+    bool bPre = (pb && pb[0] != '\0');
+    if (!aPre && !bPre) return 0;
+    if (!aPre && bPre) return 1;  // stable > prerelease
+    if (aPre && !bPre) return -1;
+
+    while (*pa && *pb) {
+        const char *da = strchr(pa, '.');
+        const char *db = strchr(pb, '.');
+        size_t la = da ? (size_t)(da - pa) : strlen(pa);
+        size_t lb = db ? (size_t)(db - pb) : strlen(pb);
+
+        bool aNum = la > 0, bNum = lb > 0;
+        for (size_t i = 0; i < la; i++) if (pa[i] < '0' || pa[i] > '9') { aNum = false; break; }
+        for (size_t i = 0; i < lb; i++) if (pb[i] < '0' || pb[i] > '9') { bNum = false; break; }
+
+        if (aNum && bNum) {
+            long va = strtol(pa, NULL, 10);
+            long vb = strtol(pb, NULL, 10);
+            if (va != vb) return (va > vb) ? 1 : -1;
+        } else if (aNum && !bNum) {
+            return -1;
+        } else if (!aNum && bNum) {
+            return 1;
+        } else {
+            size_t minL = la < lb ? la : lb;
+            int cmp = _strnicmp(pa, pb, minL);
+            if (cmp != 0) return (cmp > 0) ? 1 : -1;
+            if (la != lb) return (la > lb) ? 1 : -1;
+        }
+        pa = da ? (da + 1) : "";
+        pb = db ? (db + 1) : "";
+    }
+    if (*pa) return 1;
+    if (*pb) return -1;
+    return 0;
+}
+
+static void parse_semver_w(const wchar_t *s, int *maj, int *min, int *pat, char *preOut, size_t preCap) {
     *maj = 0; *min = 0; *pat = 0;
+    if (preOut && preCap > 0) preOut[0] = '\0';
     if (!s) return;
     while (*s == L'v' || *s == L'V' || iswspace(*s)) s++;
     const wchar_t *p = s;
@@ -1978,17 +2035,27 @@ static void parse_semver_w(const wchar_t *s, int *maj, int *min, int *pat) {
         p++;
         *pat = (int)wcstol(p, (wchar_t **)&p, 10);
     }
+    if (*p == L'-' && preOut && preCap > 1) {
+        p++;
+        size_t i = 0;
+        while (p[i] && p[i] != L'+' && !iswspace(p[i]) && i + 1 < preCap) {
+            preOut[i] = (char)(p[i] & 0x7f);
+            i++;
+        }
+        preOut[i] = '\0';
+    }
 }
 
 static int compare_semver_w(const wchar_t *remote, const wchar_t *local) {
     int rm = 0, rn = 0, rp = 0;
     int lm = 0, ln = 0, lp = 0;
-    parse_semver_w(remote, &rm, &rn, &rp);
-    parse_semver_w(local, &lm, &ln, &lp);
+    char rPre[64] = "", lPre[64] = "";
+    parse_semver_w(remote, &rm, &rn, &rp, rPre, sizeof(rPre));
+    parse_semver_w(local, &lm, &ln, &lp, lPre, sizeof(lPre));
     if (rm != lm) return (rm > lm) ? 1 : -1;
     if (rn != ln) return (rn > ln) ? 1 : -1;
     if (rp != lp) return (rp > lp) ? 1 : -1;
-    return 0;
+    return compare_pre_str_ascii(rPre, lPre);
 }
 
 static bool extract_json_string(const char *json, const char *key, char *out, size_t outCap) {
@@ -2072,8 +2139,36 @@ static void extract_tag_from_location(const wchar_t *loc, char *tagUtf8, size_t 
     }
 }
 
-static void parse_semver_utf8(const char *s, int *maj, int *min, int *pat, bool *ok) {
+static bool is_beta_tag_utf8(const char *s) {
+    if (!s) return false;
+    for (const char *p = s; *p; p++) {
+        if (_strnicmp(p, "-beta", 5) == 0 ||
+            _strnicmp(p, "-alpha", 6) == 0 ||
+            _strnicmp(p, "-rc", 3) == 0 ||
+            _strnicmp(p, "-pre", 4) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_beta_tag_w(const wchar_t *s) {
+    if (!s) return false;
+    for (const wchar_t *p = s; *p; p++) {
+        if (_wcsnicmp(p, L"-beta", 5) == 0 ||
+            _wcsnicmp(p, L"-alpha", 6) == 0 ||
+            _wcsnicmp(p, L"-rc", 3) == 0 ||
+            _wcsnicmp(p, L"-pre", 4) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void parse_semver_utf8(const char *s, int *maj, int *min, int *pat,
+                              char *preOut, size_t preCap, bool *ok) {
     *maj = 0; *min = 0; *pat = 0;
+    if (preOut && preCap > 0) preOut[0] = '\0';
     if (ok) *ok = false;
     if (!s) return;
     while (*s == 'v' || *s == 'V' || *s == ' ' || *s == '\t') s++;
@@ -2088,22 +2183,32 @@ static void parse_semver_utf8(const char *s, int *maj, int *min, int *pat, bool 
         p++;
         *pat = (int)strtol(p, &p, 10);
     }
+    if (*p == '-' && preOut && preCap > 1) {
+        p++;
+        size_t i = 0;
+        while (p[i] && p[i] != '+' && p[i] != ' ' && p[i] != '\t' && p[i] != '\r' && p[i] != '\n' && i + 1 < preCap) {
+            preOut[i] = p[i];
+            i++;
+        }
+        preOut[i] = '\0';
+    }
     if (ok) *ok = true;
 }
 
 static int compare_semver_utf8(const char *remote, const char *local) {
     int rm = 0, rn = 0, rp = 0;
     int lm = 0, ln = 0, lp = 0;
+    char rPre[64] = "", lPre[64] = "";
     bool rOk = false, lOk = false;
-    parse_semver_utf8(remote, &rm, &rn, &rp, &rOk);
-    parse_semver_utf8(local, &lm, &ln, &lp, &lOk);
+    parse_semver_utf8(remote, &rm, &rn, &rp, rPre, sizeof(rPre), &rOk);
+    parse_semver_utf8(local, &lm, &ln, &lp, lPre, sizeof(lPre), &lOk);
     if (!rOk && !lOk) return 0;
     if (rOk && !lOk) return 1;
     if (!rOk && lOk) return -1;
     if (rm != lm) return (rm > lm) ? 1 : -1;
     if (rn != ln) return (rn > ln) ? 1 : -1;
     if (rp != lp) return (rp > lp) ? 1 : -1;
-    return 0;
+    return compare_pre_str_ascii(rPre, lPre);
 }
 
 static void consider_candidate(char *bestTag, size_t tagCap,
@@ -2113,9 +2218,10 @@ static void consider_candidate(char *bestTag, size_t tagCap,
                                const char *candTag, const char *candUrl,
                                const char *candExe, const char *candFallback) {
     if (!candTag || !candTag[0]) return;
+    if (!g_useBeta && is_beta_tag_utf8(candTag)) return;
     int m = 0, n = 0, p = 0;
     bool valid = false;
-    parse_semver_utf8(candTag, &m, &n, &p, &valid);
+    parse_semver_utf8(candTag, &m, &n, &p, NULL, 0, &valid);
     if (!valid) return;
 
     int cmp = bestTag[0] ? compare_semver_utf8(candTag, bestTag) : 1;
@@ -2195,10 +2301,10 @@ static void extract_best_tag_from_html(const char *html, const char *repoUtf8, c
                 i++;
             }
             cand[i] = '\0';
-            if (cand[0]) {
+            if (cand[0] && (g_useBeta || !is_beta_tag_utf8(cand))) {
                 bool valid = false;
                 int m = 0, n = 0, p = 0;
-                parse_semver_utf8(cand, &m, &n, &p, &valid);
+                parse_semver_utf8(cand, &m, &n, &p, NULL, 0, &valid);
                 if (valid && (!bestTag[0] || compare_semver_utf8(cand, bestTag) > 0)) {
                     strncpy(bestTag, cand, tagCap - 1);
                     bestTag[tagCap - 1] = '\0';
@@ -2240,18 +2346,21 @@ static bool try_check_gh_repo(const wchar_t *repoW,
     WideCharToMultiByte(CP_UTF8, 0, repoW, -1, repoUtf8, sizeof(repoUtf8) - 1, NULL, NULL);
     repoUtf8[sizeof(repoUtf8) - 1] = '\0';
 
-    static const wchar_t *branches[] = { L"HEAD", L"main", L"master" };
+    static const wchar_t *branchesBeta[] = { L"beta", L"HEAD", L"main", L"master" };
+    static const wchar_t *branchesStable[] = { L"HEAD", L"main", L"master" };
+    const wchar_t **branches = g_useBeta ? branchesBeta : branchesStable;
+    int branchCount = g_useBeta ? 4 : 3;
     static const wchar_t *manifestPaths[] = { L"public/version.json", L"version.json" };
 
     wchar_t path[512];
     DWORD code = 0, len = 0;
     char *body = NULL;
     ULONGLONG tick = GetTickCount64();
-    const wchar_t *bestBranch = L"HEAD";
+    const wchar_t *bestBranch = g_useBeta ? L"beta" : L"HEAD";
 
-    // 1) Raw manifests & appMeta.ts across HEAD/main/master (cache-busted, zero API rate limit)
+    // 1) Raw manifests & appMeta.ts across branches (cache-busted, zero API rate limit)
     bool rawJsonFound = false;
-    for (int b = 0; b < 3 && !rawJsonFound; b++) {
+    for (int b = 0; b < branchCount && !rawJsonFound; b++) {
         for (int p = 0; p < 2 && !rawJsonFound; p++) {
             _snwprintf(path, 511, L"/%ls/%ls/%ls?t=%llu", repoW, branches[b], manifestPaths[p], tick);
             path[511] = L'\0';
@@ -2260,12 +2369,14 @@ static bool try_check_gh_repo(const wchar_t *repoW,
                                 L"application/json", true, &code, &body, &len, NULL, 0)) {
                 *outAnyNet = true;
                 if (code == 200 && body) {
-                    char cTag[128] = "", cExe[512] = "", cUrl[512] = "", cFb[512] = "";
+                    char cTag[128] = "", cExe[512] = "", cUrl[512] = "", cFb[512] = "", cChan[32] = "";
                     if (!extract_json_string(body, "tag", cTag, sizeof(cTag))) {
                         extract_json_string(body, "version", cTag, sizeof(cTag));
                     }
+                    extract_json_string(body, "channel", cChan, sizeof(cChan));
                     extract_json_string(body, "exeUrl", cExe, sizeof(cExe));
-                    if (cTag[0]) {
+                    bool isBetaEntry = (_stricmp(cChan, "beta") == 0) || is_beta_tag_utf8(cTag);
+                    if (cTag[0] && (g_useBeta || !isBetaEntry)) {
                         *outRepoExists = true;
                         rawJsonFound = true;
                         bestBranch = branches[b];
@@ -2298,7 +2409,7 @@ static bool try_check_gh_repo(const wchar_t *repoW,
             *outAnyNet = true;
             if (code == 200 && body) {
                 char cTag[128] = "";
-                if (extract_app_version_ts(body, cTag, sizeof(cTag))) {
+                if (extract_app_version_ts(body, cTag, sizeof(cTag)) && (g_useBeta || !is_beta_tag_utf8(cTag))) {
                     *outRepoExists = true;
                     rawJsonFound = true;
                     bestBranch = branches[b];
@@ -2479,11 +2590,13 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
                                  wchar_t *outUrl, size_t urlCap,
                                  wchar_t *outExeUrl, size_t exeCap,
                                  wchar_t *outFallbackExeUrl, size_t fallbackCap,
-                                 bool *outHasNewer) {
+                                 bool *outHasNewer,
+                                 bool *outIsChannelSwitch) {
     outUrl[0] = L'\0';
     if (outExeUrl && exeCap > 0) outExeUrl[0] = L'\0';
     if (outFallbackExeUrl && fallbackCap > 0) outFallbackExeUrl[0] = L'\0';
     if (outHasNewer) *outHasNewer = false;
+    if (outIsChannelSwitch) *outIsChannelSwitch = false;
 
     bool anyNetworkOk = false;
     bool anyRepoExists = false;
@@ -2512,6 +2625,78 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
         if (repoExists) anyRepoExists = true;
     }
 
+    // Also query hosted live channel endpoint (/api/channel-version?channel=stable|beta)
+    // and compare with GitHub so beta<->stable switching works seamlessly even before GitHub push
+    {
+        DWORD code = 0, len = 0;
+        char *body = NULL;
+        wchar_t chanPath[160];
+        const wchar_t *chanName = g_useBeta ? L"beta" : L"stable";
+        _snwprintf(chanPath, 159, L"/api/channel-version?channel=%ls&t=%llu", chanName, GetTickCount64());
+        chanPath[159] = L'\0';
+        if (winhttp_get_buf(SHARED_APP_HOST, INTERNET_DEFAULT_HTTPS_PORT, chanPath, true,
+                            L"application/json", true, &code, &body, &len, NULL, 0)) {
+            anyNetworkOk = true;
+            if (code == 200 && body) {
+                char cTag[128] = "", cExeRel[512] = "", cChan[32] = "";
+                if (!extract_json_string(body, "tag", cTag, sizeof(cTag))) {
+                    extract_json_string(body, "version", cTag, sizeof(cTag));
+                }
+                extract_json_string(body, "channel", cChan, sizeof(cChan));
+                if (!extract_json_string(body, "exeUrl", cExeRel, sizeof(cExeRel))) {
+                    extract_json_string(body, "url", cExeRel, sizeof(cExeRel));
+                }
+                bool isBetaEntry = (_stricmp(cChan, "beta") == 0) || is_beta_tag_utf8(cTag);
+                if (cTag[0] && (g_useBeta || !isBetaEntry)) {
+                    wchar_t fullExeW[512] = L"";
+                    char fullExeUtf8[512] = "", fullUrlUtf8[512] = "";
+                    resolve_url_against_host(cExeRel[0] ? cExeRel : (g_useBeta ? "/api/channel-exe?channel=beta" : "/api/channel-exe?channel=stable"),
+                                             SHARED_APP_HOST, fullExeW, 512);
+                    WideCharToMultiByte(CP_UTF8, 0, fullExeW, -1, fullExeUtf8, sizeof(fullExeUtf8) - 1, NULL, NULL);
+                    fullExeUtf8[sizeof(fullExeUtf8) - 1] = '\0';
+                    _snprintf(fullUrlUtf8, sizeof(fullUrlUtf8) - 1, "https://%ls/", SHARED_APP_HOST);
+                    fullUrlUtf8[sizeof(fullUrlUtf8) - 1] = '\0';
+                    consider_candidate(tagUtf8, sizeof(tagUtf8), urlUtf8, sizeof(urlUtf8),
+                                       exeUtf8, sizeof(exeUtf8), fallbackUtf8, sizeof(fallbackUtf8),
+                                       cTag, fullUrlUtf8, fullExeUtf8, fullExeUtf8);
+                }
+            }
+            free(body);
+        } else if (g_useBeta) {
+            // Legacy /version.json fallback for beta channel
+            wchar_t manifestPath[128];
+            _snwprintf(manifestPath, 127, L"/version.json?t=%llu", GetTickCount64());
+            manifestPath[127] = L'\0';
+            if (winhttp_get_buf(SHARED_APP_HOST, INTERNET_DEFAULT_HTTPS_PORT, manifestPath, true,
+                                L"application/json", true, &code, &body, &len, NULL, 0)) {
+                anyNetworkOk = true;
+                if (code == 200 && body) {
+                    char cTag[128] = "", cExeRel[512] = "";
+                    if (!extract_json_string(body, "tag", cTag, sizeof(cTag))) {
+                        extract_json_string(body, "version", cTag, sizeof(cTag));
+                    }
+                    if (!extract_json_string(body, "exeUrl", cExeRel, sizeof(cExeRel))) {
+                        extract_json_string(body, "url", cExeRel, sizeof(cExeRel));
+                    }
+                    if (cTag[0]) {
+                        wchar_t fullExeW[512] = L"";
+                        char fullExeUtf8[512] = "", fullUrlUtf8[512] = "";
+                        resolve_url_against_host(cExeRel[0] ? cExeRel : "/FolderCreator.exe",
+                                                 SHARED_APP_HOST, fullExeW, 512);
+                        WideCharToMultiByte(CP_UTF8, 0, fullExeW, -1, fullExeUtf8, sizeof(fullExeUtf8) - 1, NULL, NULL);
+                        fullExeUtf8[sizeof(fullExeUtf8) - 1] = '\0';
+                        _snprintf(fullUrlUtf8, sizeof(fullUrlUtf8) - 1, "https://%ls/", SHARED_APP_HOST);
+                        fullUrlUtf8[sizeof(fullUrlUtf8) - 1] = '\0';
+                        consider_candidate(tagUtf8, sizeof(tagUtf8), urlUtf8, sizeof(urlUtf8),
+                                           exeUtf8, sizeof(exeUtf8), fallbackUtf8, sizeof(fallbackUtf8),
+                                           cTag, fullUrlUtf8, fullExeUtf8, fullExeUtf8);
+                    }
+                }
+                free(body);
+            }
+        }
+    }
+
     if (tagUtf8[0]) {
         wchar_t tagW[128] = L"";
         MultiByteToWideChar(CP_UTF8, 0, tagUtf8, -1, tagW, 127);
@@ -2533,7 +2718,24 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
 
         const wchar_t *cleanTag = (tagW[0] == L'v' || tagW[0] == L'V') ? tagW + 1 : tagW;
         int cmp = compare_semver_w(cleanTag, APP_VERSION);
-        if (cmp > 0) {
+        bool remoteIsBeta = is_beta_tag_w(cleanTag);
+        bool channelSwitch = (APP_IS_BETA && !g_useBeta && !remoteIsBeta) || (!APP_IS_BETA && g_useBeta && remoteIsBeta);
+
+        if (outIsChannelSwitch) *outIsChannelSwitch = channelSwitch;
+
+        if (channelSwitch && !g_useBeta) {
+            if (outHasNewer) *outHasNewer = true;
+            _snwprintf(outStatus, outCap - 1,
+                LSTR(L"Готова стабільна версія: v%ls (перемикання з бета v%ls)",
+                     L"Stable version ready: v%ls (switch from beta v%ls)"),
+                cleanTag, APP_VERSION);
+        } else if (channelSwitch && g_useBeta) {
+            if (outHasNewer) *outHasNewer = true;
+            _snwprintf(outStatus, outCap - 1,
+                LSTR(L"Готова бета-версія: v%ls (перемикання зі стабільної v%ls)",
+                     L"Beta version ready: v%ls (switch from stable v%ls)"),
+                cleanTag, APP_VERSION);
+        } else if (cmp > 0) {
             if (outHasNewer) *outHasNewer = true;
             _snwprintf(outStatus, outCap - 1,
                 LSTR(L"Знайдено нову версію: v%ls (поточна: v%ls)", L"New version found: v%ls (current: v%ls)"),
@@ -2546,56 +2748,6 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
         }
         outStatus[outCap - 1] = L'\0';
         return true;
-    }
-
-    // 5) Hosted live release manifest fallback (/version.json on published app domain)
-    DWORD code = 0, len = 0;
-    char *body = NULL;
-    wchar_t manifestPath[128];
-    _snwprintf(manifestPath, 127, L"/version.json?t=%llu", GetTickCount64());
-    manifestPath[127] = L'\0';
-    if (winhttp_get_buf(SHARED_APP_HOST, INTERNET_DEFAULT_HTTPS_PORT, manifestPath, true,
-                        L"application/json", true, &code, &body, &len, NULL, 0)) {
-        anyNetworkOk = true;
-        if (code == 200 && body) {
-            if (!extract_json_string(body, "tag", tagUtf8, sizeof(tagUtf8))) {
-                extract_json_string(body, "version", tagUtf8, sizeof(tagUtf8));
-            }
-            if (!extract_json_string(body, "exeUrl", exeUtf8, sizeof(exeUtf8))) {
-                extract_json_string(body, "url", exeUtf8, sizeof(exeUtf8));
-            }
-            if (tagUtf8[0]) {
-                free(body);
-                wchar_t tagW[128] = L"";
-                MultiByteToWideChar(CP_UTF8, 0, tagUtf8, -1, tagW, 127);
-                _snwprintf(outUrl, urlCap - 1, L"https://%ls/", SHARED_APP_HOST);
-                outUrl[urlCap - 1] = L'\0';
-                if (outExeUrl && exeCap > 0) {
-                    resolve_url_against_host(exeUtf8[0] ? exeUtf8 : "/FolderCreator.exe", SHARED_APP_HOST, outExeUrl, exeCap);
-                }
-                if (outFallbackExeUrl && fallbackCap > 0) {
-                    _snwprintf(outFallbackExeUrl, fallbackCap - 1, L"https://%ls/FolderCreator.exe", SHARED_APP_HOST);
-                    outFallbackExeUrl[fallbackCap - 1] = L'\0';
-                }
-
-                const wchar_t *cleanTag = (tagW[0] == L'v' || tagW[0] == L'V') ? tagW + 1 : tagW;
-                int cmp = compare_semver_w(cleanTag, APP_VERSION);
-                if (cmp > 0) {
-                    if (outHasNewer) *outHasNewer = true;
-                    _snwprintf(outStatus, outCap - 1,
-                        LSTR(L"Знайдено нову версію: v%ls (поточна: v%ls)", L"New version found: v%ls (current: v%ls)"),
-                        cleanTag, APP_VERSION);
-                } else {
-                    if (outHasNewer) *outHasNewer = false;
-                    _snwprintf(outStatus, outCap - 1,
-                        LSTR(L"У вас встановлена актуальна версія: v%ls", L"You are running the latest version: v%ls"),
-                        APP_VERSION);
-                }
-                outStatus[outCap - 1] = L'\0';
-                return true;
-            }
-        }
-        free(body);
     }
 
     _snwprintf(outUrl, urlCap - 1, L"https://github.com/%ls/releases", OFFICIAL_GH_REPO);
@@ -2717,7 +2869,8 @@ static DWORD WINAPI startup_update_thread(LPVOID param) {
     wchar_t exeUrl[512] = L"";
     wchar_t fallbackExeUrl[512] = L"";
     bool hasNewer = false;
-    if (check_github_release(status, 256, url, 512, exeUrl, 512, fallbackExeUrl, 512, &hasNewer) && hasNewer) {
+    bool isChannelSwitch = false;
+    if (check_github_release(status, 256, url, 512, exeUrl, 512, fallbackExeUrl, 512, &hasNewer, &isChannelSwitch) && hasNewer) {
         wcsncpy(g_remoteReleaseUrl, url, 511);
         g_remoteReleaseUrl[511] = L'\0';
         wcsncpy(g_remoteExeUrl, exeUrl, 511);
@@ -2725,6 +2878,7 @@ static DWORD WINAPI startup_update_thread(LPVOID param) {
         wcsncpy(g_remoteFallbackExeUrl, fallbackExeUrl, 511);
         g_remoteFallbackExeUrl[511] = L'\0';
         g_hasNewerUpdate = true;
+        g_isChannelSwitch = isChannelSwitch;
         wcsncpy(g_startupUpdateBanner, status, 255);
         g_startupUpdateBanner[255] = L'\0';
         if (IsWindow(mainHwnd)) {
@@ -2745,7 +2899,8 @@ static DWORD WINAPI manual_update_thread(LPVOID param) {
     if (!res) return 0;
     res->autoApply = autoApply;
     res->ok = check_github_release(res->status, 512, res->releaseUrl, 512,
-                                   res->exeUrl, 512, res->fallbackExeUrl, 512, &res->hasNewer);
+                                   res->exeUrl, 512, res->fallbackExeUrl, 512,
+                                   &res->hasNewer, &res->isChannelSwitch);
     if (IsWindow(settingsHwnd)) {
         if (!PostMessageW(settingsHwnd, WM_APP_MANUAL_UPD_DONE, 0, (LPARAM)res)) {
             free(res);
@@ -2783,6 +2938,636 @@ static DWORD WINAPI apply_update_thread(LPVOID param) {
         free(batPath);
     }
     return 0;
+}
+
+// =========================================================================
+// SCREENSHOT OCR ENGINE (BETA: GEMINI VISION API + WINDOWS WINRT OCR FALLBACK)
+// =========================================================================
+typedef struct {
+    bool ok;
+    int count;
+    wchar_t *text;
+    wchar_t errorMsg[256];
+} OcrThreadResult;
+
+typedef struct {
+    wchar_t filePath[MAX_PATH];
+    bool deleteAfter;
+} OcrThreadParam;
+
+static char *base64_encode_alloc(const unsigned char *data, size_t len) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t outLen = 4 * ((len + 2) / 3);
+    char *out = (char *)malloc(outLen + 1);
+    if (!out) return NULL;
+    size_t j = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        unsigned int a = data[i];
+        unsigned int b = (i + 1 < len) ? data[i + 1] : 0;
+        unsigned int c = (i + 2 < len) ? data[i + 2] : 0;
+        unsigned int triple = (a << 16) | (b << 8) | c;
+        out[j++] = tbl[(triple >> 18) & 0x3F];
+        out[j++] = tbl[(triple >> 12) & 0x3F];
+        out[j++] = (i + 1 < len) ? tbl[(triple >> 6) & 0x3F] : '=';
+        out[j++] = (i + 2 < len) ? tbl[triple & 0x3F] : '=';
+    }
+    out[j] = '\0';
+    return out;
+}
+
+static bool winhttp_post_json_once(DWORD accessType, const wchar_t *host, INTERNET_PORT port,
+                                   const wchar_t *path, bool useSsl,
+                                   const char *jsonBody, DWORD bodyLen,
+                                   DWORD *outStatusCode, char **outBuf, DWORD *outLen) {
+    *outStatusCode = 0;
+    *outBuf = NULL;
+    *outLen = 0;
+
+    HINTERNET hSession = WinHttpOpen(L"FolderCreator/" APP_VERSION,
+                                     accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return false;
+    WinHttpSetTimeouts(hSession, 5000, 8000, 15000, 25000);
+
+    DWORD protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+    if (!WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos))) {
+        protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+        WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos));
+    }
+
+    HINTERNET hConnect = WinHttpConnect(hSession, host, port, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"POST", path, NULL,
+                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                            WINHTTP_FLAG_REFRESH | (useSsl ? WINHTTP_FLAG_SECURE : 0));
+    if (!hRequest) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    const wchar_t *hdr = L"Content-Type: application/json\r\nAccept: application/json\r\n";
+    BOOL ok = WinHttpSendRequest(hRequest, hdr, -1L, (LPVOID)jsonBody, bodyLen, bodyLen, 0) &&
+              WinHttpReceiveResponse(hRequest, NULL);
+    if (!ok) {
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    DWORD statusCode = 0, sz = sizeof(statusCode);
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &sz, WINHTTP_NO_HEADER_INDEX);
+    *outStatusCode = statusCode;
+
+    DWORD cap = 8192, total = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    DWORD avail = 0;
+    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+        if (total + avail + 1 > cap) {
+            DWORD nextCap = cap * 2;
+            while (nextCap < total + avail + 1) nextCap *= 2;
+            char *nb = (char *)realloc(buf, nextCap);
+            if (!nb) break;
+            buf = nb;
+            cap = nextCap;
+        }
+        DWORD readBytes = 0;
+        if (!WinHttpReadData(hRequest, buf + total, avail, &readBytes) || readBytes == 0) break;
+        total += readBytes;
+    }
+    buf[total] = '\0';
+
+    WinHttpCloseHandle(hRequest);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+
+    *outBuf = buf;
+    *outLen = total;
+    return true;
+}
+
+static bool winhttp_post_json(const wchar_t *host, INTERNET_PORT port, const wchar_t *path,
+                              bool useSsl, const char *jsonBody, DWORD bodyLen,
+                              DWORD *outStatusCode, char **outBuf, DWORD *outLen) {
+    if (winhttp_post_json_once(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, host, port, path, useSsl,
+                               jsonBody, bodyLen, outStatusCode, outBuf, outLen)) {
+        return true;
+    }
+    if (winhttp_post_json_once(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, host, port, path, useSsl,
+                               jsonBody, bodyLen, outStatusCode, outBuf, outLen)) {
+        return true;
+    }
+    return winhttp_post_json_once(WINHTTP_ACCESS_TYPE_NO_PROXY, host, port, path, useSsl,
+                                  jsonBody, bodyLen, outStatusCode, outBuf, outLen);
+}
+
+static const char *detect_image_mime(const wchar_t *path) {
+    const wchar_t *dot = wcsrchr(path, L'.');
+    if (!dot) return "image/png";
+    if (_wcsicmp(dot, L".jpg") == 0 || _wcsicmp(dot, L".jpeg") == 0) return "image/jpeg";
+    if (_wcsicmp(dot, L".webp") == 0) return "image/webp";
+    if (_wcsicmp(dot, L".bmp") == 0) return "image/bmp";
+    if (_wcsicmp(dot, L".gif") == 0) return "image/gif";
+    return "image/png";
+}
+
+static wchar_t *parse_json_folders_array(const char *json, int *outCount) {
+    if (outCount) *outCount = 0;
+    if (!json) return NULL;
+    const char *key = strstr(json, "\"folders\"");
+    if (!key) return NULL;
+    const char *arr = strchr(key, '[');
+    if (!arr) return NULL;
+
+    size_t cap = 4096, len = 0;
+    wchar_t *out = (wchar_t *)malloc(cap * sizeof(wchar_t));
+    if (!out) return NULL;
+    out[0] = L'\0';
+    int count = 0;
+
+    const char *p = arr + 1;
+    while (*p && *p != ']') {
+        while (*p && *p != '"' && *p != ']') p++;
+        if (*p != '"') break;
+        p++;
+
+        size_t uCap = 1024, uLen = 0;
+        char *utf8 = (char *)malloc(uCap);
+        if (!utf8) break;
+        while (*p && *p != '"') {
+            if (uLen + 8 >= uCap) {
+                uCap *= 2;
+                char *nu = (char *)realloc(utf8, uCap);
+                if (!nu) break;
+                utf8 = nu;
+            }
+            if (*p == '\\' && *(p + 1)) {
+                p++;
+                if (*p == 'u' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2]) &&
+                    isxdigit((unsigned char)p[3]) && isxdigit((unsigned char)p[4])) {
+                    char hex[5] = { p[1], p[2], p[3], p[4], '\0' };
+                    unsigned int cp = (unsigned int)strtoul(hex, NULL, 16);
+                    p += 4;
+                    if (cp < 0x80) {
+                        utf8[uLen++] = (char)cp;
+                    } else if (cp < 0x800) {
+                        utf8[uLen++] = (char)(0xC0 | (cp >> 6));
+                        utf8[uLen++] = (char)(0x80 | (cp & 0x3F));
+                    } else {
+                        utf8[uLen++] = (char)(0xE0 | (cp >> 12));
+                        utf8[uLen++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                        utf8[uLen++] = (char)(0x80 | (cp & 0x3F));
+                    }
+                    p++;
+                    continue;
+                } else if (*p == 'n' || *p == 'r' || *p == 't') {
+                    utf8[uLen++] = ' ';
+                } else {
+                    utf8[uLen++] = *p;
+                }
+                p++;
+            } else {
+                utf8[uLen++] = *p++;
+            }
+        }
+        if (*p == '"') p++;
+        utf8[uLen] = '\0';
+
+        int wLen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+        if (wLen > 1) {
+            wchar_t *wItem = (wchar_t *)malloc((size_t)wLen * sizeof(wchar_t));
+            if (wItem) {
+                MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wItem, wLen);
+                wchar_t *t = trim_ws(wItem);
+                if (t[0] && wcscmp(t, L".") != 0 && wcscmp(t, L"..") != 0) {
+                    size_t tl = wcslen(t);
+                    while (len + tl + 4 >= cap) {
+                        cap *= 2;
+                        wchar_t *no = (wchar_t *)realloc(out, cap * sizeof(wchar_t));
+                        if (!no) break;
+                        out = no;
+                    }
+                    if (count > 0) {
+                        out[len++] = L'\r';
+                        out[len++] = L'\n';
+                    }
+                    memcpy(out + len, t, tl * sizeof(wchar_t));
+                    len += tl;
+                    out[len] = L'\0';
+                    count++;
+                }
+                free(wItem);
+            }
+        }
+        free(utf8);
+    }
+
+    if (outCount) *outCount = count;
+    if (count == 0) {
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+
+static wchar_t *ocr_via_winrt_powershell(const wchar_t *imgPath, int *outCount) {
+    if (outCount) *outCount = 0;
+    wchar_t tempDir[MAX_PATH] = L"";
+    GetTempPathW(MAX_PATH - 1, tempDir);
+
+    wchar_t ps1Path[MAX_PATH] = L"", outTxtPath[MAX_PATH] = L"";
+    _snwprintf(ps1Path, MAX_PATH - 1, L"%lsfc_ocr.ps1", tempDir);
+    _snwprintf(outTxtPath, MAX_PATH - 1, L"%lsfc_ocr_out.txt", tempDir);
+    ps1Path[MAX_PATH - 1] = L'\0';
+    outTxtPath[MAX_PATH - 1] = L'\0';
+    DeleteFileW(outTxtPath);
+
+    static const char psScript[] =
+        "param([string]$ImgPath, [string]$OutPath)\r\n"
+        "$ErrorActionPreference = 'Stop'\r\n"
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime\r\n"
+        "$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]\r\n"
+        "function Await($op, $type) { $m = $asTask.MakeGenericMethod($type); $t = $m.Invoke($null, @($op)); $t.Wait(); return $t.Result }\r\n"
+        "[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null\r\n"
+        "[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime] | Out-Null\r\n"
+        "[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime] | Out-Null\r\n"
+        "$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImgPath)) ([Windows.Storage.StorageFile])\r\n"
+        "$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\r\n"
+        "$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\r\n"
+        "$bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\r\n"
+        "$engine = $null\r\n"
+        "foreach ($code in @('uk', 'uk-UA', 'en-US')) {\r\n"
+        "  try { $lang = [Windows.Globalization.Language]::new($code); if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($lang)) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang); if ($engine) { break } } } catch {}\r\n"
+        "}\r\n"
+        "if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }\r\n"
+        "if (-not $engine) { throw 'No OCR language pack installed' }\r\n"
+        "$res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])\r\n"
+        "$lines = @()\r\n"
+        "foreach ($ln in $res.Lines) {\r\n"
+        "  $txt = ($ln.Text -replace '[<>:\"/\\\\|?*]', '').Trim()\r\n"
+        "  if ($txt -and $txt -ne '.' -and $txt -ne '..' -and $txt -notmatch '^(Дата створення|Date created|Date modified|Розмір|Size)\\s*:') { $lines += $txt }\r\n"
+        "}\r\n"
+        "[System.IO.File]::WriteAllLines($OutPath, $lines, [System.Text.UTF8Encoding]::new($false))\r\n";
+
+    HANDLE hPs = CreateFileW(ps1Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hPs == INVALID_HANDLE_VALUE) return NULL;
+    DWORD wr = 0;
+    WriteFile(hPs, psScript, (DWORD)(sizeof(psScript) - 1), &wr, NULL);
+    CloseHandle(hPs);
+
+    wchar_t cmdLine[MAX_PATH * 3];
+    _snwprintf(cmdLine, (MAX_PATH * 3) - 1,
+        L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%ls\" -ImgPath \"%ls\" -OutPath \"%ls\"",
+        ps1Path, imgPath, outTxtPath);
+    cmdLine[(MAX_PATH * 3) - 1] = L'\0';
+
+    STARTUPINFOW si = {0};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {0};
+    if (!CreateProcessW(NULL, cmdLine, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        DeleteFileW(ps1Path);
+        return NULL;
+    }
+    WaitForSingleObject(pi.hProcess, 25000);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    DeleteFileW(ps1Path);
+
+    HANDLE hOut = CreateFileW(outTxtPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hOut == INVALID_HANDLE_VALUE) return NULL;
+    DWORD fSz = GetFileSize(hOut, NULL);
+    if (fSz == INVALID_FILE_SIZE || fSz == 0 || fSz > 1024 * 1024) {
+        CloseHandle(hOut);
+        DeleteFileW(outTxtPath);
+        return NULL;
+    }
+    char *rawUtf8 = (char *)malloc(fSz + 1);
+    if (!rawUtf8) {
+        CloseHandle(hOut);
+        DeleteFileW(outTxtPath);
+        return NULL;
+    }
+    DWORD rd = 0;
+    ReadFile(hOut, rawUtf8, fSz, &rd, NULL);
+    CloseHandle(hOut);
+    DeleteFileW(outTxtPath);
+    rawUtf8[rd] = '\0';
+
+    int wLen = MultiByteToWideChar(CP_UTF8, 0, rawUtf8, -1, NULL, 0);
+    wchar_t *wBuf = (wchar_t *)malloc((size_t)(wLen + 2) * sizeof(wchar_t));
+    if (!wBuf) { free(rawUtf8); return NULL; }
+    MultiByteToWideChar(CP_UTF8, 0, rawUtf8, -1, wBuf, wLen);
+    free(rawUtf8);
+
+    size_t outCap = (size_t)wLen * 2 + 16;
+    wchar_t *norm = (wchar_t *)malloc(outCap * sizeof(wchar_t));
+    if (!norm) { free(wBuf); return NULL; }
+    size_t nLen = 0;
+    int count = 0;
+    wchar_t *ctx = wBuf;
+    wchar_t *tok = next_token(&ctx, L"\r\n");
+    while (tok) {
+        wchar_t *t = trim_ws(tok);
+        if (t[0]) {
+            size_t tl = wcslen(t);
+            if (count > 0) { norm[nLen++] = L'\r'; norm[nLen++] = L'\n'; }
+            memcpy(norm + nLen, t, tl * sizeof(wchar_t));
+            nLen += tl;
+            count++;
+        }
+        tok = next_token(&ctx, L"\r\n");
+    }
+    norm[nLen] = L'\0';
+    free(wBuf);
+
+    if (outCount) *outCount = count;
+    if (count == 0) { free(norm); return NULL; }
+    return norm;
+}
+
+static DWORD WINAPI ocr_screenshot_thread(LPVOID param) {
+    OcrThreadParam *otp = (OcrThreadParam *)param;
+    if (!otp) return 0;
+
+    OcrThreadResult *res = (OcrThreadResult *)calloc(1, sizeof(OcrThreadResult));
+    if (!res) {
+        if (otp->deleteAfter) DeleteFileW(otp->filePath);
+        free(otp);
+        return 0;
+    }
+
+    // 1) Try hosted Gemini Vision endpoint first (most accurate on dark UI/tooltips/Cyrillic)
+    HANDLE hFile = CreateFileW(otp->filePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile != INVALID_HANDLE_VALUE) {
+        DWORD fSz = GetFileSize(hFile, NULL);
+        if (fSz != INVALID_FILE_SIZE && fSz > 0 && fSz <= 9u * 1024u * 1024u) {
+            unsigned char *raw = (unsigned char *)malloc(fSz);
+            if (raw) {
+                DWORD rd = 0;
+                if (ReadFile(hFile, raw, fSz, &rd, NULL) && rd == fSz) {
+                    char *b64 = base64_encode_alloc(raw, rd);
+                    if (b64) {
+                        const char *mime = detect_image_mime(otp->filePath);
+                        size_t b64Len = strlen(b64);
+                        size_t jsonCap = b64Len + 128;
+                        char *jsonBody = (char *)malloc(jsonCap);
+                        if (jsonBody) {
+                            int jLen = _snprintf(jsonBody, jsonCap - 1,
+                                "{\"mimeType\":\"%s\",\"imageBase64\":\"%s\"}", mime, b64);
+                            if (jLen > 0) {
+                                DWORD status = 0, respLen = 0;
+                                char *respBuf = NULL;
+                                if (winhttp_post_json(SHARED_APP_HOST, INTERNET_DEFAULT_HTTPS_PORT,
+                                                      L"/api/ocr-screenshot", true,
+                                                      jsonBody, (DWORD)jLen, &status, &respBuf, &respLen)) {
+                                    if (status == 200 && respBuf) {
+                                        int cnt = 0;
+                                        wchar_t *txt = parse_json_folders_array(respBuf, &cnt);
+                                        if (txt && cnt > 0) {
+                                            res->ok = true;
+                                            res->count = cnt;
+                                            res->text = txt;
+                                        }
+                                    }
+                                    free(respBuf);
+                                }
+                            }
+                            free(jsonBody);
+                        }
+                        free(b64);
+                    }
+                }
+                free(raw);
+            }
+        }
+        CloseHandle(hFile);
+    }
+
+    // 2) Offline Fallback: Windows 10/11 built-in WinRT OCR via PowerShell
+    if (!res->ok) {
+        int cnt = 0;
+        wchar_t *txt = ocr_via_winrt_powershell(otp->filePath, &cnt);
+        if (txt && cnt > 0) {
+            res->ok = true;
+            res->count = cnt;
+            res->text = txt;
+        } else {
+            wcsncpy(res->errorMsg,
+                LSTR(L"Не вдалося розпізнати назви папок зі скріншоту (перевірте інтернет або мовний пакет OCR Windows).",
+                     L"Failed to recognize folder names from screenshot (check internet or Windows OCR language pack)."),
+                255);
+        }
+    }
+
+    if (otp->deleteAfter) DeleteFileW(otp->filePath);
+    free(otp);
+
+    if (IsWindow(g_hwndMain)) {
+        if (!PostMessageW(g_hwndMain, WM_APP_OCR_DONE, 0, (LPARAM)res)) {
+            if (res->text) free(res->text);
+            free(res);
+        }
+    } else {
+        if (res->text) free(res->text);
+        free(res);
+    }
+    return 0;
+}
+
+static void start_ocr_thread_for_file(const wchar_t *filePath, bool deleteAfter) {
+    if (!filePath || !filePath[0] || g_ocrRunning) return;
+    OcrThreadParam *otp = (OcrThreadParam *)calloc(1, sizeof(OcrThreadParam));
+    if (!otp) return;
+    wcsncpy(otp->filePath, filePath, MAX_PATH - 1);
+    otp->filePath[MAX_PATH - 1] = L'\0';
+    otp->deleteAfter = deleteAfter;
+
+    g_ocrRunning = true;
+    EnableWindow(g_btnOcrImg, FALSE);
+    SetWindowTextW(g_lblStatus, LSTR(L"Розпізнавання тексту зі скріншоту...", L"Recognizing text from screenshot..."));
+
+    HANDLE hTh = CreateThread(NULL, 0, ocr_screenshot_thread, otp, 0, NULL);
+    if (hTh) {
+        CloseHandle(hTh);
+    } else {
+        g_ocrRunning = false;
+        EnableWindow(g_btnOcrImg, TRUE);
+        if (deleteAfter) DeleteFileW(otp->filePath);
+        free(otp);
+    }
+}
+
+static bool is_supported_image_file(const wchar_t *path) {
+    if (!path || !path[0]) return false;
+    const wchar_t *dot = wcsrchr(path, L'.');
+    if (!dot) return false;
+    return _wcsicmp(dot, L".png") == 0 ||
+           _wcsicmp(dot, L".jpg") == 0 ||
+           _wcsicmp(dot, L".jpeg") == 0 ||
+           _wcsicmp(dot, L".bmp") == 0 ||
+           _wcsicmp(dot, L".webp") == 0 ||
+           _wcsicmp(dot, L".gif") == 0;
+}
+
+static bool save_clipboard_image_to_bmp(wchar_t *outPath, size_t cap) {
+    if (!OpenClipboard(g_hwndMain)) return false;
+    bool saved = false;
+    HBITMAP hBmp = (HBITMAP)GetClipboardData(CF_BITMAP);
+    if (hBmp) {
+        BITMAP bm;
+        if (GetObjectW(hBmp, sizeof(bm), &bm) > 0 && bm.bmWidth > 0 && bm.bmHeight > 0) {
+            BITMAPINFOHEADER bi = {0};
+            bi.biSize = sizeof(BITMAPINFOHEADER);
+            bi.biWidth = bm.bmWidth;
+            bi.biHeight = bm.bmHeight;
+            bi.biPlanes = 1;
+            bi.biBitCount = 24;
+            bi.biCompression = BI_RGB;
+
+            DWORD rowBytes = ((DWORD)bm.bmWidth * 3u + 3u) & ~3u;
+            DWORD imgBytes = rowBytes * (DWORD)bm.bmHeight;
+            unsigned char *bits = (unsigned char *)malloc(imgBytes);
+            if (bits) {
+                HDC hdc = GetDC(NULL);
+                if (GetDIBits(hdc, hBmp, 0, (UINT)bm.bmHeight, bits, (BITMAPINFO *)&bi, DIB_RGB_COLORS)) {
+                    wchar_t tempDir[MAX_PATH] = L"";
+                    GetTempPathW(MAX_PATH - 1, tempDir);
+                    _snwprintf(outPath, cap - 1, L"%lsfc_clip_%llu.bmp", tempDir, GetTickCount64());
+                    outPath[cap - 1] = L'\0';
+
+                    HANDLE hOut = CreateFileW(outPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+                    if (hOut != INVALID_HANDLE_VALUE) {
+                        BITMAPFILEHEADER bfh = {0};
+                        bfh.bfType = 0x4D42; // 'BM'
+                        bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+                        bfh.bfSize = bfh.bfOffBits + imgBytes;
+                        DWORD wr = 0;
+                        WriteFile(hOut, &bfh, sizeof(bfh), &wr, NULL);
+                        WriteFile(hOut, &bi, sizeof(bi), &wr, NULL);
+                        WriteFile(hOut, bits, imgBytes, &wr, NULL);
+                        CloseHandle(hOut);
+                        saved = true;
+                    }
+                }
+                ReleaseDC(NULL, hdc);
+                free(bits);
+            }
+        }
+    } else if (IsClipboardFormatAvailable(CF_DIB)) {
+        HANDLE hDib = GetClipboardData(CF_DIB);
+        if (hDib) {
+            SIZE_T dibSize = GlobalSize(hDib);
+            BITMAPINFOHEADER *pBi = (BITMAPINFOHEADER *)GlobalLock(hDib);
+            if (pBi && dibSize >= sizeof(BITMAPINFOHEADER)) {
+                DWORD colorCount = pBi->biClrUsed;
+                if (colorCount == 0 && pBi->biBitCount <= 8) colorCount = 1u << pBi->biBitCount;
+                DWORD hdrSize = pBi->biSize + colorCount * sizeof(RGBQUAD);
+                if (pBi->biCompression == BI_BITFIELDS && pBi->biSize == sizeof(BITMAPINFOHEADER)) {
+                    hdrSize += 3 * sizeof(DWORD);
+                }
+                if (hdrSize < dibSize) {
+                    wchar_t tempDir[MAX_PATH] = L"";
+                    GetTempPathW(MAX_PATH - 1, tempDir);
+                    _snwprintf(outPath, cap - 1, L"%lsfc_clip_%llu.bmp", tempDir, GetTickCount64());
+                    outPath[cap - 1] = L'\0';
+
+                    HANDLE hOut = CreateFileW(outPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+                    if (hOut != INVALID_HANDLE_VALUE) {
+                        BITMAPFILEHEADER bfh = {0};
+                        bfh.bfType = 0x4D42;
+                        bfh.bfOffBits = (DWORD)(sizeof(BITMAPFILEHEADER) + hdrSize);
+                        bfh.bfSize = (DWORD)(sizeof(BITMAPFILEHEADER) + dibSize);
+                        DWORD wr = 0;
+                        WriteFile(hOut, &bfh, sizeof(bfh), &wr, NULL);
+                        WriteFile(hOut, pBi, (DWORD)dibSize, &wr, NULL);
+                        CloseHandle(hOut);
+                        saved = true;
+                    }
+                }
+                GlobalUnlock(hDib);
+            }
+        }
+    }
+    CloseClipboard();
+    return saved;
+}
+
+static bool try_handle_clipboard_image_ocr(void) {
+    if (g_ocrRunning) return false;
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        if (IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(CF_DIB)) {
+            wchar_t tmpBmp[MAX_PATH] = L"";
+            if (save_clipboard_image_to_bmp(tmpBmp, MAX_PATH)) {
+                start_ocr_thread_for_file(tmpBmp, true);
+                return true;
+            }
+        }
+        if (IsClipboardFormatAvailable(CF_HDROP) && OpenClipboard(g_hwndMain)) {
+            bool foundImg = false;
+            wchar_t filePath[MAX_PATH] = L"";
+            HDROP hDrop = (HDROP)GetClipboardData(CF_HDROP);
+            if (hDrop && DragQueryFileW(hDrop, 0, filePath, MAX_PATH) > 0 && is_supported_image_file(filePath)) {
+                foundImg = true;
+            }
+            CloseClipboard();
+            if (foundImg) {
+                start_ocr_thread_for_file(filePath, false);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void on_ocr_pick_file(void) {
+    if (g_ocrRunning) return;
+    wchar_t fileBuf[MAX_PATH] = L"";
+    OPENFILENAMEW ofn = {0};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwndMain;
+    ofn.lpstrFilter = L"Images (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)\0*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = LSTR(L"Оберіть скріншот зі списком папок", L"Select screenshot with folder list");
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&ofn)) {
+        start_ocr_thread_for_file(fileBuf, false);
+    }
+}
+
+static LRESULT CALLBACK EditInputSubProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_PASTE) {
+        if (try_handle_clipboard_image_ocr()) {
+            return 0;
+        }
+    } else if (msg == WM_DROPFILES) {
+        HDROP hDrop = (HDROP)wParam;
+        wchar_t filePath[MAX_PATH] = L"";
+        if (DragQueryFileW(hDrop, 0, filePath, MAX_PATH) > 0 && is_supported_image_file(filePath)) {
+            start_ocr_thread_for_file(filePath, false);
+        } else if (filePath[0]) {
+            SetWindowTextW(g_lblStatus, LSTR(
+                L"Перетягніть зображення (PNG, JPG, BMP, WEBP, GIF) для розпізнавання тексту.",
+                L"Drop an image file (PNG, JPG, BMP, WEBP, GIF) to recognize text."));
+        }
+        DragFinish(hDrop);
+        return 0;
+    }
+    return CallWindowProcW(g_origEditInputProc, hwnd, msg, wParam, lParam);
 }
 
 // =========================================================================
@@ -2832,7 +3617,7 @@ static void draw_alpha_bitmap(HDC hdc, HBITMAP hBmp, int dstX, int dstY, int dst
 // =========================================================================
 #define SETTINGS_W 520
 #define IFACE_MAX_H 392
-#define UPD_MAX_H 170
+#define UPD_MAX_H 204
 
 static bool s_ifaceOpen = false;
 static bool s_updOpen = false;
@@ -2844,7 +3629,7 @@ typedef struct {
     HWND btnAccIface, btnAccUpd;
     HWND lblScale, cmbScale, lblTheme, cmbTheme, lblColHdr;
     HWND lblCols[7], btnCols[7], btnReset;
-    HWND chkAutoUpd, lblVerInfo, btnUpdCheck, lblUpdStatus, btnUpdApply;
+    HWND chkAutoUpd, chkUseBeta, lblVerInfo, btnUpdCheck, lblUpdStatus, btnUpdApply;
     HWND btnOk;
 } SettingsCtls;
 
@@ -2909,12 +3694,14 @@ static void layout_settings_dialog(HWND hwnd) {
     int updBottom = updStart + s_updH;
     if (s_updH > 0) {
         show_in_clip(s_sc.chkAutoUpd, pad + 10, updStart + 10, cw - 20, 24, updBottom);
-        show_in_clip(s_sc.lblVerInfo, pad + 10, updStart + 40, cw - 20, 18, updBottom);
-        show_in_clip(s_sc.btnUpdCheck, pad + 10, updStart + 66, 195, 28, updBottom);
-        show_in_clip(s_sc.btnUpdApply, pad + 215, updStart + 66, cw - 225, 28, updBottom);
-        show_in_clip(s_sc.lblUpdStatus, pad + 10, updStart + 102, cw - 20, 52, updBottom);
+        show_in_clip(s_sc.chkUseBeta, pad + 10, updStart + 38, cw - 20, 24, updBottom);
+        show_in_clip(s_sc.lblVerInfo, pad + 10, updStart + 68, cw - 20, 18, updBottom);
+        show_in_clip(s_sc.btnUpdCheck, pad + 10, updStart + 94, 195, 28, updBottom);
+        show_in_clip(s_sc.btnUpdApply, pad + 215, updStart + 94, cw - 225, 28, updBottom);
+        show_in_clip(s_sc.lblUpdStatus, pad + 10, updStart + 130, cw - 20, 56, updBottom);
     } else {
         ShowWindow(s_sc.chkAutoUpd, SW_HIDE);
+        ShowWindow(s_sc.chkUseBeta, SW_HIDE);
         ShowWindow(s_sc.lblVerInfo, SW_HIDE);
         ShowWindow(s_sc.btnUpdCheck, SW_HIDE);
         ShowWindow(s_sc.btnUpdApply, SW_HIDE);
@@ -3019,9 +3806,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 380, 24, hwnd, (HMENU)IDC_SET_AUTO_UPD, hInst, NULL);
 
+            s_sc.chkUseBeta = CreateWindowExW(0, L"BUTTON", LSTR(L"Використовувати бета версію (перемикання Стабільна ↔ Бета)", L"Use beta version (switch Stable ↔ Beta)"),
+                WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
+                0, 0, 380, 24, hwnd, (HMENU)IDC_SET_USE_BETA, hInst, NULL);
+
             s_sc.lblVerInfo = CreateWindowExW(0, L"STATIC",
-                LSTR(L"Поточна версія: v" APP_VERSION L"  ·  Апдейт: " APP_LAST_UPDATED,
-                     L"Current version: v" APP_VERSION L"  ·  Updated: " APP_LAST_UPDATED),
+                LSTR(L"Поточна версія: v" APP_VERSION L" (" APP_CHANNEL_UK L")  ·  " APP_LAST_UPDATED,
+                     L"Current version: v" APP_VERSION L" (" APP_CHANNEL_EN L")  ·  " APP_LAST_UPDATED),
                 WS_CHILD, 0, 0, 380, 18, hwnd, NULL, hInst, NULL);
             SendMessageW(s_sc.lblVerInfo, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
 
@@ -3029,7 +3820,12 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 195, 28, hwnd, (HMENU)IDC_UPD_CHECK, hInst, NULL);
 
-            s_sc.btnUpdApply = CreateWindowExW(0, L"BUTTON", LSTR(L"Оновити", L"Update"),
+            const wchar_t *applyLbl = (APP_IS_BETA && !g_useBeta)
+                ? LSTR(L"Перейти на стабільну", L"Switch to Stable")
+                : (!APP_IS_BETA && g_useBeta)
+                    ? LSTR(L"Перейти на бета", L"Switch to Beta")
+                    : LSTR(L"Оновити", L"Update");
+            s_sc.btnUpdApply = CreateWindowExW(0, L"BUTTON", applyLbl,
                 WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 180, 28, hwnd, (HMENU)IDC_UPD_APPLY, hInst, NULL);
 
@@ -3114,7 +3910,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             HFONT oldF = (HFONT)SelectObject(hdc, g_fontBold);
             SetTextColor(hdc, g_colCyan);
             RECT rHdr = { tx, s_aboutCardRc.top + 14, tr, s_aboutCardRc.top + 36 };
-            DrawTextW(hdc, LSTR(L"Про програму · v" APP_VERSION, L"About · v" APP_VERSION), -1, &rHdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, LSTR(L"Про програму · v" APP_VERSION L" (" APP_CHANNEL_UK L")", L"About · v" APP_VERSION L" (" APP_CHANNEL_EN L")"), -1, &rHdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             SelectObject(hdc, g_fontUi);
             SetTextColor(hdc, g_colMuted);
@@ -3176,16 +3972,20 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     return TRUE;
                 }
 
-                if (dis->CtlID == IDC_SET_AUTO_UPD) {
+                if (dis->CtlID == IDC_SET_AUTO_UPD || dis->CtlID == IDC_SET_USE_BETA) {
+                    bool checked = (dis->CtlID == IDC_SET_AUTO_UPD) ? g_autoUpdate : g_useBeta;
+                    COLORREF boxCol = checked
+                        ? ((dis->CtlID == IDC_SET_USE_BETA) ? RGB(217, 119, 6) : g_colGreen)
+                        : g_colSurface;
                     FillRect(dis->hDC, &dis->rcItem, g_brWell);
                     RECT box = { dis->rcItem.left + 2, dis->rcItem.top + 4, dis->rcItem.left + 18, dis->rcItem.top + 20 };
-                    HBRUSH bxBr = CreateSolidBrush(g_autoUpdate ? g_colGreen : g_colSurface);
+                    HBRUSH bxBr = CreateSolidBrush(boxCol);
                     FillRect(dis->hDC, &box, bxBr);
                     DeleteObject(bxBr);
                     FrameRect(dis->hDC, &box, g_brBorder);
 
                     SetBkMode(dis->hDC, TRANSPARENT);
-                    if (g_autoUpdate) {
+                    if (checked) {
                         SetTextColor(dis->hDC, RGB(255, 255, 255));
                         HFONT oldF = (HFONT)SelectObject(dis->hDC, g_fontBold);
                         DrawTextW(dis->hDC, L"✓", -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -3266,6 +4066,23 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             } else if (id == IDC_ACC_UPDATE) {
                 s_updOpen = !s_updOpen;
                 SetTimer(hwnd, 1, 16, NULL);
+                if (s_updOpen && !g_hasNewerUpdate) {
+                    EnableWindow(s_sc.btnUpdCheck, FALSE);
+                    EnableWindow(s_sc.btnUpdApply, FALSE);
+                    SetWindowTextW(s_sc.lblUpdStatus, LSTR(L"Перевірка каналу оновлень...", L"Checking update channel..."));
+                    ManualThreadParam *mtp = (ManualThreadParam *)calloc(1, sizeof(ManualThreadParam));
+                    if (mtp) {
+                        mtp->settingsHwnd = hwnd;
+                        mtp->autoApply = false;
+                        HANDLE hTh = CreateThread(NULL, 0, manual_update_thread, mtp, 0, NULL);
+                        if (hTh) CloseHandle(hTh);
+                        else {
+                            free(mtp);
+                            EnableWindow(s_sc.btnUpdCheck, TRUE);
+                            EnableWindow(s_sc.btnUpdApply, TRUE);
+                        }
+                    }
+                }
             } else if (id == IDC_SET_SCALE && code == CBN_SELCHANGE) {
                 int s = (int)SendMessageW(s_sc.cmbScale, CB_GETCURSEL, 0, 0);
                 int scales[] = { 85, 100, 115, 130 };
@@ -3306,6 +4123,38 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 g_autoUpdate = !g_autoUpdate;
                 save_ini_settings();
                 InvalidateRect(s_sc.chkAutoUpd, NULL, TRUE);
+            } else if (id == IDC_SET_USE_BETA) {
+                g_useBeta = !g_useBeta;
+                g_hasNewerUpdate = false;
+                g_isChannelSwitch = false;
+                g_remoteExeUrl[0] = L'\0';
+                save_ini_settings();
+                InvalidateRect(s_sc.chkUseBeta, NULL, TRUE);
+                SetWindowTextW(s_sc.btnUpdApply,
+                    (APP_IS_BETA && !g_useBeta)
+                        ? LSTR(L"Перейти на стабільну", L"Switch to Stable")
+                        : (!APP_IS_BETA && g_useBeta)
+                            ? LSTR(L"Перейти на бета", L"Switch to Beta")
+                            : LSTR(L"Оновити", L"Update"));
+                EnableWindow(s_sc.btnUpdCheck, FALSE);
+                EnableWindow(s_sc.btnUpdApply, FALSE);
+                SetWindowTextW(s_sc.lblUpdStatus,
+                    g_useBeta
+                        ? LSTR(L"Перемикання на бета-канал, перевірка...", L"Switching to Beta channel, checking...")
+                        : LSTR(L"Перемикання на стабільний канал, перевірка...", L"Switching to Stable channel, checking..."));
+                UpdateWindow(s_sc.lblUpdStatus);
+                ManualThreadParam *mtp = (ManualThreadParam *)calloc(1, sizeof(ManualThreadParam));
+                if (mtp) {
+                    mtp->settingsHwnd = hwnd;
+                    mtp->autoApply = false;
+                    HANDLE hTh = CreateThread(NULL, 0, manual_update_thread, mtp, 0, NULL);
+                    if (hTh) CloseHandle(hTh);
+                    else {
+                        free(mtp);
+                        EnableWindow(s_sc.btnUpdCheck, TRUE);
+                        EnableWindow(s_sc.btnUpdApply, TRUE);
+                    }
+                }
             } else if (id == IDC_UPD_CHECK) {
                 EnableWindow(s_sc.btnUpdCheck, FALSE);
                 EnableWindow(s_sc.btnUpdApply, FALSE);
@@ -3328,8 +4177,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             } else if (id == IDC_UPD_APPLY) {
                 EnableWindow(s_sc.btnUpdCheck, FALSE);
                 EnableWindow(s_sc.btnUpdApply, FALSE);
-                    if (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0) {
-                    SetWindowTextW(s_sc.lblUpdStatus, LSTR(L"Завантаження нової версії .exe...", L"Downloading new .exe version..."));
+                if (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0) {
+                    SetWindowTextW(s_sc.lblUpdStatus,
+                        g_isChannelSwitch
+                            ? LSTR(L"Завантаження версії обраного каналу (.exe)...", L"Downloading selected channel version (.exe)...")
+                            : LSTR(L"Завантаження нової версії .exe...", L"Downloading new .exe version..."));
                     UpdateWindow(s_sc.lblUpdStatus);
                     ApplyThreadParam *atp = (ApplyThreadParam *)calloc(1, sizeof(ApplyThreadParam));
                     if (atp) {
@@ -3382,10 +4234,23 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 wcsncpy(g_remoteFallbackExeUrl, res->fallbackExeUrl, 511);
                 g_remoteFallbackExeUrl[511] = L'\0';
                 g_hasNewerUpdate = res->hasNewer;
+                g_isChannelSwitch = res->isChannelSwitch;
+
+                if (s_sc.btnUpdApply && IsWindow(s_sc.btnUpdApply)) {
+                    const wchar_t *applyLbl = (res->isChannelSwitch && !g_useBeta)
+                        ? LSTR(L"Перейти на стабільну", L"Switch to Stable")
+                        : (res->isChannelSwitch && g_useBeta)
+                            ? LSTR(L"Перейти на бета", L"Switch to Beta")
+                            : LSTR(L"Оновити", L"Update");
+                    SetWindowTextW(s_sc.btnUpdApply, applyLbl);
+                }
 
                 if (res->autoApply && res->hasNewer && wcslen(g_remoteExeUrl) > 0) {
                     if (s_sc.lblUpdStatus && IsWindow(s_sc.lblUpdStatus)) {
-                        SetWindowTextW(s_sc.lblUpdStatus, LSTR(L"Завантаження нової версії .exe...", L"Downloading new .exe version..."));
+                        SetWindowTextW(s_sc.lblUpdStatus,
+                            res->isChannelSwitch
+                                ? LSTR(L"Завантаження версії обраного каналу (.exe)...", L"Downloading selected channel version (.exe)...")
+                                : LSTR(L"Завантаження нової версії .exe...", L"Downloading new .exe version..."));
                     }
                     ApplyThreadParam *atp = (ApplyThreadParam *)calloc(1, sizeof(ApplyThreadParam));
                     if (atp) {
@@ -3477,7 +4342,7 @@ static void open_settings_dialog(void) {
     HWND dlg = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
         L"FolderCreatorSettingsWnd",
-        LSTR(L"Налаштування — FolderCreator v" APP_VERSION, L"Settings — FolderCreator v" APP_VERSION),
+        LSTR(L"Налаштування — FolderCreator v" APP_VERSION L" (" APP_CHANNEL_UK L")", L"Settings — FolderCreator v" APP_VERSION L" (" APP_CHANNEL_EN L")"),
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
         x, y, w, h,
         g_hwndMain, NULL, hInst, NULL
@@ -3566,7 +4431,8 @@ static void apply_language_to_ui(void) {
     g_suppressEvents = true;
 
     SetWindowTextW(g_btnSettings, LSTR(L"Налаштування", L"Settings"));
-    SetWindowTextW(g_lblLeftHdr, LSTR(L"1. Вхідний список папок (стовпцем або через кому)", L"1. Input folder list (lines or comma-separated)"));
+    SetWindowTextW(g_lblLeftHdr, LSTR(L"1. Список папок (Ctrl+V / перетягніть скрін)", L"1. Folder list (Ctrl+V / drop screenshot)"));
+    SetWindowTextW(g_btnOcrImg, LSTR(L"Скріншот", L"Screenshot"));
     SetWindowTextW(g_btnSampleList, LSTR(L"Список", L"Sample"));
     SetWindowTextW(g_btnSampleComma, LSTR(L"Через кому", L"Comma"));
     SetWindowTextW(g_btnClear, LSTR(L"Очистити", L"Clear"));
@@ -3646,10 +4512,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_btnSampleList = make_button(hwnd, L"", IDC_BTN_SAMPLE_LIST);
             g_btnSampleComma = make_button(hwnd, L"", IDC_BTN_SAMPLE_COMMA);
             g_btnClear = make_button(hwnd, L"", IDC_BTN_CLEAR);
+            g_btnOcrImg = make_button(hwnd, L"", IDC_BTN_OCR_IMG);
 
             g_editInput = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", NULL,
                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_TABSTOP,
                 0, 0, 300, 200, hwnd, (HMENU)IDC_EDIT_INPUT, hInst, NULL);
+            g_origEditInputProc = (WNDPROC)SetWindowLongPtrW(g_editInput, GWLP_WNDPROC, (LONG_PTR)EditInputSubProc);
+            DragAcceptFiles(hwnd, TRUE);
+            DragAcceptFiles(g_editInput, TRUE);
 
             g_lblNumHdr = make_label(hwnd, L"", g_fontBold);
             g_lblNumPreview = make_label(hwnd, L"", g_fontMono);
@@ -3790,6 +4660,51 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wcslen(g_startupUpdateBanner) > 0 && g_lblStatus) {
                 SetWindowTextW(g_lblStatus, g_startupUpdateBanner);
             }
+            return 0;
+        }
+
+        case WM_APP_OCR_DONE: {
+            g_ocrRunning = false;
+            if (g_btnOcrImg && IsWindow(g_btnOcrImg)) EnableWindow(g_btnOcrImg, TRUE);
+            OcrThreadResult *res = (OcrThreadResult *)lParam;
+            if (res) {
+                if (res->ok && res->text && res->count > 0) {
+                    clear_manual_state();
+                    g_suppressEvents = true;
+                    SendMessageW(g_cmbDelim, CB_SETCURSEL, 1, 0); // List (lines)
+                    SetWindowTextW(g_editInput, res->text);
+                    g_suppressEvents = false;
+                    rebuild_preview();
+                    wchar_t st[160];
+                    _snwprintf(st, 159,
+                        LSTR(L"Розпізнано %d назв папок зі скріншоту", L"Recognized %d folder names from screenshot"),
+                        res->count);
+                    st[159] = L'\0';
+                    SetWindowTextW(g_lblStatus, st);
+                } else {
+                    SetWindowTextW(g_lblStatus, res->errorMsg[0] ? res->errorMsg :
+                        LSTR(L"Не вдалося розпізнати скріншот.", L"Screenshot recognition failed."));
+                    MessageBoxW(hwnd,
+                        res->errorMsg[0] ? res->errorMsg : LSTR(L"Не вдалося розпізнати скріншот.", L"Screenshot recognition failed."),
+                        L"FolderCreator OCR", MB_OK | MB_ICONWARNING);
+                }
+                if (res->text) free(res->text);
+                free(res);
+            }
+            return 0;
+        }
+
+        case WM_DROPFILES: {
+            HDROP hDrop = (HDROP)wParam;
+            wchar_t filePath[MAX_PATH] = L"";
+            if (DragQueryFileW(hDrop, 0, filePath, MAX_PATH) > 0 && is_supported_image_file(filePath)) {
+                start_ocr_thread_for_file(filePath, false);
+            } else if (filePath[0]) {
+                SetWindowTextW(g_lblStatus, LSTR(
+                    L"Перетягніть зображення (PNG, JPG, BMP, WEBP, GIF) для розпізнавання тексту.",
+                    L"Drop an image file (PNG, JPG, BMP, WEBP, GIF) to recognize text."));
+            }
+            DragFinish(hDrop);
             return 0;
         }
 
@@ -4139,6 +5054,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 SetWindowTextW(g_editInput, L"");
                 g_suppressEvents = false;
                 rebuild_preview();
+            } else if (id == IDC_BTN_OCR_IMG) {
+                on_ocr_pick_file();
             } else if (id == IDC_BTN_BROWSE) {
                 on_browse_folder();
             } else if (id == IDC_BTN_ADD_ROW) {
@@ -4220,7 +5137,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     HWND hwnd = CreateWindowExW(
         0,
         L"FolderCreatorSteamWin32",
-        L"FolderCreator Portable v" APP_VERSION,
+        L"FolderCreator Portable v" APP_VERSION L" (Beta)",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, 1180, 730,
         NULL, NULL, hInstance, NULL
@@ -4234,6 +5151,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            HWND act = GetForegroundWindow();
+            if (act == hwnd && !g_ocrRunning && GetFocus() != g_editInput) {
+                if (try_handle_clipboard_image_ocr()) {
+                    continue;
+                }
+            }
+        }
         if (!IsDialogMessageW(hwnd, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);

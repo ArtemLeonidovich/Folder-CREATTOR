@@ -147,7 +147,7 @@ async function tryRawRepoManifests(
   repo: string
 ): Promise<{ info: GithubReleaseInfo | null; anyNetwork: boolean }> {
   const ts = Date.now();
-  const branches = ['main', 'master'] as const;
+  const branches = ['HEAD', 'main', 'master'] as const;
   const jsonPaths = ['public/version.json', 'version.json'] as const;
   let anyNetwork = false;
   let best: GithubReleaseInfo | null = null;
@@ -163,7 +163,7 @@ async function tryRawRepoManifests(
       const tag = normalizeTag(rawVer);
       const exeUrl =
         res.data.exeUrl ||
-        `https://raw.githubusercontent.com/${encodeURI(repo)}/${branch}/public/FolderCreator.exe`;
+        `https://raw.githubusercontent.com/${encodeURI(repo)}/${branch}/public/FolderCreator.exe?t=${ts}`;
       return {
         tag,
         name: res.data.name || tag,

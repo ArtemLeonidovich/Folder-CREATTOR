@@ -78,7 +78,7 @@ export function MassFolderCreator({
   const [rawInput, setRawInput] = useState<string>(SAMPLE_LIST_TEXT);
   const [delimiterMode, setDelimiterMode] = useState<InputDelimiterMode>('auto');
   const [numbering, setNumbering] = useState<NumberingConfig>({
-    mode: 'number',
+    mode: 'none',
     startNumber: 1,
     step: 1,
     padDigits: 2,

@@ -174,7 +174,7 @@ namespace FolderCreatorPortable
                 "Латинські літери (A, B, C...)",
                 "Українські літери (А, Б, В...)"
             });
-            cmbNumMode.SelectedIndex = 1;
+            cmbNumMode.SelectedIndex = 0;
             cmbNumMode.Location = new Point(12, 48);
             cmbNumMode.Width = 374;
             cmbNumMode.SelectedIndexChanged += delegate { RebuildPreview(); };

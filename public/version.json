@@ -1,9 +1,9 @@
 {
-  "version": "1.0.12",
-  "tag": "v1.0.12",
-  "name": "FolderCreator Portable v1.0.12",
-  "publishedAt": "06.12.2026, 00:19",
-  "notes": "Вкладка «Інтерфейс» у налаштуваннях тепер згорнута за замовчуванням.",
+  "version": "1.0.15",
+  "tag": "v1.0.15",
+  "name": "FolderCreator Portable v1.0.15",
+  "publishedAt": "06.12.2026, 00:49",
+  "notes": "Значенням за замовчуванням для типу нумерації встановлено «Без нумерації».",
   "url": "/FolderCreator.exe",
   "zipAvailable": true
 }

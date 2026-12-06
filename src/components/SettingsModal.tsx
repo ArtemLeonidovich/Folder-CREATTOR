@@ -144,12 +144,24 @@ export function SettingsModal({
         }
       }
       if (info.exeDownloadUrl && info.isNewer) {
-        const a = document.createElement('a');
-        a.href = info.exeDownloadUrl;
-        a.download = 'FolderCreator.exe';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        try {
+          const resp = await fetch(info.exeDownloadUrl, { cache: 'no-store' });
+          if (resp.ok) {
+            const blob = await resp.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = 'FolderCreator.exe';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+            return;
+          }
+        } catch {
+          // Fall back to direct/ZIP download
+        }
+        await downloadPortableExeZip();
       } else {
         await downloadPortableExeZip();
       }

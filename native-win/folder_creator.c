@@ -19,10 +19,10 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION             L"1.0.12"
-#define APP_LAST_UPDATED        L"06.12.2026, 00:19"
+#define APP_VERSION             L"1.0.15"
+#define APP_LAST_UPDATED        L"06.12.2026, 00:49"
 #define APP_DEVELOPER           L"Developed by Artem Leonidovych"
-#define OFFICIAL_GH_REPO        L"ArtemLeonidovych/FolderCreator"
+#define OFFICIAL_GH_REPO        L"ArtemLeonidovich/Folder-CREATTOR"
 #define SHARED_APP_HOST         L"ais-pre-jffvusxiawrt6tpswe5lg4-683879644881.europe-west1.run.app"
 #define WM_APP_UPD_DONE         (WM_APP + 1)
 #define WM_APP_MANUAL_UPD_DONE  (WM_APP + 2)
@@ -1294,9 +1294,7 @@ static bool pick_color_dialog(HWND owner, COLORREF *col) {
 #endif
 
 static const wchar_t *kOfficialGhRepos[] = {
-    OFFICIAL_GH_REPO,
-    L"ArtemNaherniuk/FolderCreator",
-    L"Artem-Naherniuk/FolderCreator"
+    OFFICIAL_GH_REPO
 };
 
 static wchar_t g_remoteReleaseUrl[512] = L"";
@@ -1754,18 +1752,19 @@ static bool try_check_gh_repo(const wchar_t *repoW,
     WideCharToMultiByte(CP_UTF8, 0, repoW, -1, repoUtf8, sizeof(repoUtf8) - 1, NULL, NULL);
     repoUtf8[sizeof(repoUtf8) - 1] = '\0';
 
-    static const wchar_t *branches[] = { L"main", L"master" };
+    static const wchar_t *branches[] = { L"HEAD", L"main", L"master" };
     static const wchar_t *manifestPaths[] = { L"public/version.json", L"version.json" };
 
     wchar_t path[512];
     DWORD code = 0, len = 0;
     char *body = NULL;
     ULONGLONG tick = GetTickCount64();
-    const wchar_t *bestBranch = L"main";
+    const wchar_t *bestBranch = L"HEAD";
 
-    // 1) Raw manifests & appMeta.ts across main/master (cache-busted, zero API rate limit)
-    for (int b = 0; b < 2; b++) {
-        for (int p = 0; p < 2; p++) {
+    // 1) Raw manifests & appMeta.ts across HEAD/main/master (cache-busted, zero API rate limit)
+    bool rawJsonFound = false;
+    for (int b = 0; b < 3 && !rawJsonFound; b++) {
+        for (int p = 0; p < 2 && !rawJsonFound; p++) {
             _snwprintf(path, 511, L"/%ls/%ls/%ls?t=%llu", repoW, branches[b], manifestPaths[p], tick);
             path[511] = L'\0';
             body = NULL;
@@ -1780,14 +1779,15 @@ static bool try_check_gh_repo(const wchar_t *repoW,
                     extract_json_string(body, "exeUrl", cExe, sizeof(cExe));
                     if (cTag[0]) {
                         *outRepoExists = true;
+                        rawJsonFound = true;
                         bestBranch = branches[b];
                         _snprintf(cUrl, sizeof(cUrl) - 1, "https://github.com/%s/releases", repoUtf8);
                         cUrl[sizeof(cUrl) - 1] = '\0';
                         _snprintf(cFb, sizeof(cFb) - 1,
-                                  "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
-                                  repoUtf8, branches[b]);
+                                  "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe?t=%llu",
+                                  repoUtf8, branches[b], tick);
                         cFb[sizeof(cFb) - 1] = '\0';
-                        if (!cExe[0]) {
+                        if (!cExe[0] || cExe[0] == '/') {
                             strncpy(cExe, cFb, sizeof(cExe) - 1);
                             cExe[sizeof(cExe) - 1] = '\0';
                         }
@@ -1798,6 +1798,8 @@ static bool try_check_gh_repo(const wchar_t *repoW,
                 free(body);
             }
         }
+
+        if (rawJsonFound) break;
 
         // Also check src/config/appMeta.ts in case source was pushed without version.json
         _snwprintf(path, 511, L"/%ls/%ls/src/config/appMeta.ts?t=%llu", repoW, branches[b], tick);
@@ -1810,13 +1812,14 @@ static bool try_check_gh_repo(const wchar_t *repoW,
                 char cTag[128] = "";
                 if (extract_app_version_ts(body, cTag, sizeof(cTag))) {
                     *outRepoExists = true;
+                    rawJsonFound = true;
                     bestBranch = branches[b];
                     char cUrl[512] = "", cExe[512] = "";
                     _snprintf(cUrl, sizeof(cUrl) - 1, "https://github.com/%s", repoUtf8);
                     cUrl[sizeof(cUrl) - 1] = '\0';
                     _snprintf(cExe, sizeof(cExe) - 1,
-                              "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe",
-                              repoUtf8, branches[b]);
+                              "https://raw.githubusercontent.com/%s/%ls/public/FolderCreator.exe?t=%llu",
+                              repoUtf8, branches[b], tick);
                     cExe[sizeof(cExe) - 1] = '\0';
                     consider_candidate(tagUtf8, tagCap, urlUtf8, urlCap, exeUtf8, exeCap,
                                        fallbackExeUtf8, fallbackCap, cTag, cUrl, cExe, cExe);
@@ -2111,7 +2114,8 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
     if (anyRepoExists) {
         _snwprintf(outStatus, outCap - 1, L"У вас актуальна версія: v%ls (нових релізів ще не опубліковано).", APP_VERSION);
     } else {
-        _snwprintf(outStatus, outCap - 1, L"Публічний репозиторій оновлень на GitHub не знайдено (404) або приватний. Поточна: v%ls", APP_VERSION);
+        _snwprintf(outStatus, outCap - 1,
+            L"Репозиторій %ls не знайдено або недоступний. Поточна: v%ls", OFFICIAL_GH_REPO, APP_VERSION);
     }
     outStatus[outCap - 1] = L'\0';
     return true;
@@ -3022,7 +3026,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 0, 0, 300, 200, hwnd, (HMENU)IDC_EDIT_INPUT, hInst, NULL);
 
             g_lblNumHdr = make_label(hwnd, L"2. Нумерація та вибір кроку", g_fontBold);
-            g_lblNumPreview = make_label(hwnd, L"Приклад: 01_Папка · 02_Папка", g_fontMono);
+            g_lblNumPreview = make_label(hwnd, L"Приклад: Папка  ·  Папка", g_fontMono);
 
             g_lblNumMode = make_label(hwnd, L"Тип нумерації:", g_fontUi);
             g_cmbNumMode = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
@@ -3033,7 +3037,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Перелік слів через кому з кроком");
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Латинські літери (A, B, C...) з кроком");
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Українські літери (А, Б, В...) з кроком");
-            SendMessageW(g_cmbNumMode, CB_SETCURSEL, 1, 0);
+            SendMessageW(g_cmbNumMode, CB_SETCURSEL, 0, 0);
 
             g_lblStart = make_label(hwnd, L"Початок:", g_fontUi);
             g_editStart = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"1",

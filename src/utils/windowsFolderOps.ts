@@ -4,7 +4,12 @@ export type InputDelimiterMode = 'auto' | 'lines' | 'comma';
 
 export type NumberingMode = 'none' | 'number' | 'word';
 
-export type WordNumberingStyle = 'word_plus_num' | 'word_list' | 'latin_letters' | 'ukrainian_letters';
+export type WordNumberingStyle =
+  | 'static_word'
+  | 'word_plus_num'
+  | 'word_list'
+  | 'latin_letters'
+  | 'ukrainian_letters';
 
 export type NumberingPosition = 'prefix' | 'suffix';
 
@@ -21,6 +26,13 @@ export interface NumberingConfig {
   position: NumberingPosition;
   separator: '_' | '-' | ' ' | '. ';
 }
+
+export interface NumberingLayer extends NumberingConfig {
+  id: string;
+}
+
+export const FOLDER_SEGMENT_ID = 'folder';
+export const DRAFT_SEGMENT_ID = '__draft__';
 
 export interface PreviewFolderItem {
   id: string;
@@ -147,6 +159,9 @@ export function formatTokenForIndex(index: number, cfg: NumberingConfig): string
   const steppedIdx = index * safeWordStep;
 
   switch (cfg.wordStyle) {
+    case 'static_word': {
+      return cfg.wordText.trim() || 'Етап';
+    }
     case 'word_plus_num': {
       const label = cfg.wordText.trim() || 'Етап';
       return `${label} ${paddedNum}`;
@@ -166,6 +181,68 @@ export function formatTokenForIndex(index: number, cfg: NumberingConfig): string
     case 'ukrainian_letters':
       return indexToAlphabet(steppedIdx, UKRAINIAN_ALPHABET);
   }
+}
+
+export function getLayerColumnLabel(cfg: NumberingConfig): string {
+  if (cfg.mode === 'none') return 'Без нумерації';
+  if (cfg.mode === 'number') {
+    return `Число (${formatTokenForIndex(0, cfg)})`;
+  }
+  switch (cfg.wordStyle) {
+    case 'static_word': {
+      const word = cfg.wordText.trim() || 'Етап';
+      return `Слово: ${word.length > 14 ? `${word.slice(0, 14)}…` : word}`;
+    }
+    case 'word_plus_num': {
+      const tok = formatTokenForIndex(0, cfg);
+      return tok.length > 18 ? `${tok.slice(0, 18)}…` : tok;
+    }
+    case 'word_list':
+      return 'Слова';
+    case 'latin_letters':
+      return 'Літери (A)';
+    case 'ukrainian_letters':
+      return 'Літери (А)';
+  }
+}
+
+export function composeFolderNameFromOrder(
+  rawFolderName: string,
+  index: number,
+  segmentOrder: string[],
+  layersById: Record<string, NumberingConfig>
+): string {
+  const normalized = rawFolderName.replace(/\\/g, '/');
+  const slashIdx = normalized.indexOf('/');
+  const hasSub = slashIdx > 0;
+  const baseSeg = hasSub ? normalized.slice(0, slashIdx) : rawFolderName;
+  const restSeg = hasSub ? normalized.slice(slashIdx + 1) : '';
+
+  const parts: { text: string; sep: string; isFolder: boolean }[] = [];
+  for (const segId of segmentOrder) {
+    if (segId === FOLDER_SEGMENT_ID) {
+      parts.push({ text: baseSeg, sep: '', isFolder: true });
+    } else {
+      const cfg = layersById[segId];
+      if (!cfg || cfg.mode === 'none') continue;
+      const tok = formatTokenForIndex(index, cfg);
+      if (tok) {
+        parts.push({ text: tok, sep: cfg.separator, isFolder: false });
+      }
+    }
+  }
+
+  if (parts.length === 0) return rawFolderName;
+
+  let composed = parts[0].text;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const cur = parts[i];
+    const next = parts[i + 1];
+    const sep = !cur.isFolder ? cur.sep : next.sep;
+    composed += `${sep}${next.text}`;
+  }
+
+  return hasSub ? `${composed}/${restSeg}` : composed;
 }
 
 export function applyNumberingToFolder(

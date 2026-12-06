@@ -1,9 +1,9 @@
 {
-  "version": "1.0.15",
-  "tag": "v1.0.15",
-  "name": "FolderCreator Portable v1.0.15",
-  "publishedAt": "06.12.2026, 00:49",
-  "notes": "Значенням за замовчуванням для типу нумерації встановлено «Без нумерації».",
+  "version": "1.0.16",
+  "tag": "v1.0.16",
+  "name": "FolderCreator Portable v1.0.16",
+  "publishedAt": "06.12.2026, 01:12",
+  "notes": "Додано кнопку '+' для кількох шарів нумерації/слів та перетягування стовпців мишкою у попередньому перегляді.",
   "url": "/FolderCreator.exe",
   "zipAvailable": true
 }

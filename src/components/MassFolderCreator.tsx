@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -10,6 +10,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  GripVertical,
   HardDrive,
   Info,
   ListFilter,
@@ -18,6 +19,7 @@ import {
   Search,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   APP_LAST_UPDATED,
@@ -26,19 +28,22 @@ import {
 import { downloadDirectPortableExe } from '../utils/portableExeBuilder';
 import {
   CreateMethod,
+  DRAFT_SEGMENT_ID,
+  FOLDER_SEGMENT_ID,
   InputDelimiterMode,
   NumberingConfig,
-  NumberingMode,
+  NumberingLayer,
   NumberingPosition,
   WordNumberingStyle,
-  applyNumberingToFolder,
   buildFullWindowsBasePath,
+  composeFolderNameFromOrder,
   createFoldersOnLocalHandle,
   downloadFoldersZip,
   formatTokenForIndex,
   generateOneLineCmd,
   generateWindowsBatScript,
   generateWindowsPs1Script,
+  getLayerColumnLabel,
   hasInvalidWindowsChars,
   parseFolderList,
   sanitizeWindowsPath,
@@ -67,17 +72,21 @@ interface MassFolderCreatorProps {
 interface EditableRow {
   key: string;
   rawName: string;
-  autoName: string;
+  folderName: string;
+  seqIndex: number | null;
 }
 
-export function MassFolderCreator({
-  onNotify,
-  onSyncExternalFolders,
-}: MassFolderCreatorProps) {
-  // Left Panel State
-  const [rawInput, setRawInput] = useState<string>(SAMPLE_LIST_TEXT);
-  const [delimiterMode, setDelimiterMode] = useState<InputDelimiterMode>('auto');
-  const [numbering, setNumbering] = useState<NumberingConfig>({
+type UnifiedNumType =
+  | 'none'
+  | 'number'
+  | 'static_word'
+  | 'word_plus_num'
+  | 'word_list'
+  | 'latin_letters'
+  | 'ukrainian_letters';
+
+function createDefaultNumberingConfig(): NumberingConfig {
+  return {
     mode: 'none',
     startNumber: 1,
     step: 1,
@@ -87,7 +96,60 @@ export function MassFolderCreator({
     wordStep: 1,
     position: 'prefix',
     separator: '_',
-  });
+  };
+}
+
+function getUnifiedTypeFromConfig(cfg: NumberingConfig): UnifiedNumType {
+  if (cfg.mode === 'none') return 'none';
+  if (cfg.mode === 'number') return 'number';
+  return cfg.wordStyle;
+}
+
+function applyUnifiedTypeToConfig(
+  prev: NumberingConfig,
+  nextType: UnifiedNumType
+): NumberingConfig {
+  if (nextType === 'none') {
+    return { ...prev, mode: 'none' };
+  }
+  if (nextType === 'number') {
+    return { ...prev, mode: 'number' };
+  }
+  const style = nextType as WordNumberingStyle;
+  let nextWord = prev.wordText;
+  if (style === 'word_list' && !nextWord.includes(',')) {
+    nextWord = 'Січень, Лютий, Березень, Квітень, Травень, Червень';
+  } else if (
+    (style === 'static_word' || style === 'word_plus_num') &&
+    nextWord.includes(',')
+  ) {
+    nextWord = 'Етап';
+  }
+  return {
+    ...prev,
+    mode: 'word',
+    wordStyle: style,
+    wordText: nextWord,
+  };
+}
+
+export function MassFolderCreator({
+  onNotify,
+  onSyncExternalFolders,
+}: MassFolderCreatorProps) {
+  // Left Panel State
+  const [rawInput, setRawInput] = useState<string>(SAMPLE_LIST_TEXT);
+  const [delimiterMode, setDelimiterMode] = useState<InputDelimiterMode>('auto');
+  const [draftConfig, setDraftConfig] = useState<NumberingConfig>(
+    createDefaultNumberingConfig
+  );
+  const [layers, setLayers] = useState<NumberingLayer[]>([]);
+  const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
+  const [segmentOrder, setSegmentOrder] = useState<string[]>([FOLDER_SEGMENT_ID]);
+
+  // Column Dragging State
+  const [draggingSegId, setDraggingSegId] = useState<string | null>(null);
+  const headerRefs = useRef<Record<string, HTMLTableCellElement | null>>({});
 
   // Right Panel State: Drive & Path
   const [driveLetter, setDriveLetter] = useState<string>('D');
@@ -109,6 +171,237 @@ export function MassFolderCreator({
     ok: boolean;
     message: string;
   } | null>(null);
+
+  const activeLayer = useMemo(() => {
+    if (editingLayerId) {
+      return layers.find((l) => l.id === editingLayerId) ?? draftConfig;
+    }
+    return draftConfig;
+  }, [editingLayerId, layers, draftConfig]);
+
+  const activeUnifiedType = useMemo(
+    () => getUnifiedTypeFromConfig(activeLayer),
+    [activeLayer]
+  );
+
+  const layersById = useMemo(() => {
+    const map: Record<string, NumberingConfig> = {};
+    for (const l of layers) {
+      map[l.id] = l;
+    }
+    if (draftConfig.mode !== 'none') {
+      map[DRAFT_SEGMENT_ID] = draftConfig;
+    }
+    return map;
+  }, [layers, draftConfig]);
+
+  const activeSegmentOrder = useMemo(() => {
+    const validIds = new Set<string>([
+      FOLDER_SEGMENT_ID,
+      ...layers.map((l) => l.id),
+      ...(draftConfig.mode !== 'none' ? [DRAFT_SEGMENT_ID] : []),
+    ]);
+    const filtered = segmentOrder.filter((id) => validIds.has(id));
+    if (!filtered.includes(FOLDER_SEGMENT_ID)) {
+      filtered.push(FOLDER_SEGMENT_ID);
+    }
+    for (const id of validIds) {
+      if (!filtered.includes(id)) {
+        const folderIdx = filtered.indexOf(FOLDER_SEGMENT_ID);
+        filtered.splice(Math.max(0, folderIdx), 0, id);
+      }
+    }
+    return filtered;
+  }, [segmentOrder, layers, draftConfig.mode]);
+
+  const hasTokenColumns = activeSegmentOrder.length > 1;
+
+  const updateActiveConfig = (updater: (prev: NumberingConfig) => NumberingConfig) => {
+    if (editingLayerId) {
+      setLayers((prev) =>
+        prev.map((item) => {
+          if (item.id !== editingLayerId) return item;
+          const updated = updater(item);
+          if (updated.mode === 'none') {
+            return { ...item };
+          }
+          return { ...updated, id: item.id };
+        })
+      );
+      return;
+    }
+
+    setDraftConfig((prev) => {
+      const next = updater(prev);
+      if (prev.mode === 'none' && next.mode !== 'none') {
+        setSegmentOrder((ord) => {
+          if (ord.includes(DRAFT_SEGMENT_ID)) return ord;
+          const copy = [...ord];
+          const folderIdx = copy.indexOf(FOLDER_SEGMENT_ID);
+          if (folderIdx === -1) return [DRAFT_SEGMENT_ID, FOLDER_SEGMENT_ID];
+          if (next.position === 'suffix') {
+            copy.splice(folderIdx + 1, 0, DRAFT_SEGMENT_ID);
+          } else {
+            copy.splice(folderIdx, 0, DRAFT_SEGMENT_ID);
+          }
+          return copy;
+        });
+      } else if (prev.mode !== 'none' && next.mode === 'none') {
+        setSegmentOrder((ord) => ord.filter((id) => id !== DRAFT_SEGMENT_ID));
+      } else if (prev.position !== next.position && next.mode !== 'none') {
+        setSegmentOrder((ord) => {
+          const without = ord.filter((id) => id !== DRAFT_SEGMENT_ID);
+          const folderIdx = without.indexOf(FOLDER_SEGMENT_ID);
+          if (folderIdx === -1) return ord;
+          if (next.position === 'suffix') {
+            without.splice(folderIdx + 1, 0, DRAFT_SEGMENT_ID);
+          } else {
+            without.splice(folderIdx, 0, DRAFT_SEGMENT_ID);
+          }
+          return without;
+        });
+      }
+      return next;
+    });
+  };
+
+  const handlePositionChange = (nextPos: NumberingPosition) => {
+    const targetSegId = editingLayerId ?? DRAFT_SEGMENT_ID;
+    updateActiveConfig((p) => ({ ...p, position: nextPos }));
+    setSegmentOrder((ord) => {
+      if (!ord.includes(targetSegId)) return ord;
+      const without = ord.filter((id) => id !== targetSegId);
+      const folderIdx = without.indexOf(FOLDER_SEGMENT_ID);
+      if (folderIdx === -1) return ord;
+      if (nextPos === 'suffix') {
+        without.splice(folderIdx + 1, 0, targetSegId);
+      } else {
+        without.splice(folderIdx, 0, targetSegId);
+      }
+      return without;
+    });
+  };
+
+  const handleAddNumberingLayer = () => {
+    if (editingLayerId) {
+      setEditingLayerId(null);
+      const hasNumber = layers.some((l) => l.mode === 'number');
+      const nextType: UnifiedNumType = hasNumber ? 'static_word' : 'number';
+      setDraftConfig((prev) => applyUnifiedTypeToConfig(prev, nextType));
+      setSegmentOrder((ord) => {
+        if (ord.includes(DRAFT_SEGMENT_ID)) return ord;
+        const copy = [...ord];
+        const folderIdx = copy.indexOf(FOLDER_SEGMENT_ID);
+        copy.splice(Math.max(0, folderIdx), 0, DRAFT_SEGMENT_ID);
+        return copy;
+      });
+      return;
+    }
+
+    if (draftConfig.mode === 'none') {
+      const hasNumber = layers.some((l) => l.mode === 'number');
+      const nextType: UnifiedNumType = hasNumber ? 'static_word' : 'number';
+      updateActiveConfig((prev) => applyUnifiedTypeToConfig(prev, nextType));
+      return;
+    }
+
+    const newId = `layer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const committed: NumberingLayer = { ...draftConfig, id: newId };
+    setLayers((prev) => [...prev, committed]);
+    setSegmentOrder((ord) => {
+      if (ord.includes(DRAFT_SEGMENT_ID)) {
+        return ord.map((id) => (id === DRAFT_SEGMENT_ID ? newId : id));
+      }
+      const copy = [...ord];
+      const folderIdx = copy.indexOf(FOLDER_SEGMENT_ID);
+      copy.splice(Math.max(0, folderIdx), 0, newId);
+      return copy;
+    });
+    setDraftConfig((prev) => ({ ...prev, mode: 'none' }));
+  };
+
+  const handleRemoveSegment = (segId: string) => {
+    if (segId === DRAFT_SEGMENT_ID) {
+      setDraftConfig((prev) => ({ ...prev, mode: 'none' }));
+      setSegmentOrder((ord) => ord.filter((id) => id !== DRAFT_SEGMENT_ID));
+      return;
+    }
+    if (segId === FOLDER_SEGMENT_ID) return;
+    setLayers((prev) => prev.filter((l) => l.id !== segId));
+    setSegmentOrder((ord) => ord.filter((id) => id !== segId));
+    if (editingLayerId === segId) {
+      setEditingLayerId(null);
+    }
+  };
+
+  const handleClearAllLayers = () => {
+    setLayers([]);
+    setEditingLayerId(null);
+    setDraftConfig((prev) => ({ ...prev, mode: 'none' }));
+    setSegmentOrder([FOLDER_SEGMENT_ID]);
+  };
+
+  // Smooth cursor drag-to-reorder for preview columns
+  useEffect(() => {
+    if (!draggingSegId) return;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'grabbing';
+    document.body.style.userSelect = 'none';
+
+    const onPointerMove = (ev: PointerEvent) => {
+      setSegmentOrder((currentOrder) => {
+        const idx = currentOrder.indexOf(draggingSegId);
+        if (idx === -1) return currentOrder;
+
+        // Check left neighbor
+        if (idx > 0) {
+          const leftId = currentOrder[idx - 1];
+          const leftEl = headerRefs.current[leftId];
+          if (leftEl) {
+            const rect = leftEl.getBoundingClientRect();
+            if (ev.clientX < rect.left + rect.width * 0.55) {
+              const next = [...currentOrder];
+              [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+              return next;
+            }
+          }
+        }
+
+        // Check right neighbor
+        if (idx < currentOrder.length - 1) {
+          const rightId = currentOrder[idx + 1];
+          const rightEl = headerRefs.current[rightId];
+          if (rightEl) {
+            const rect = rightEl.getBoundingClientRect();
+            if (ev.clientX > rect.left + rect.width * 0.45) {
+              const next = [...currentOrder];
+              [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+              return next;
+            }
+          }
+        }
+
+        return currentOrder;
+      });
+    };
+
+    const onPointerUp = () => {
+      setDraggingSegId(null);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [draggingSegId]);
 
   const parsedNames = useMemo(
     () => parseFolderList(rawInput, delimiterMode),
@@ -136,10 +429,14 @@ export function MassFolderCreator({
       key: string,
       index: number,
       rawName: string,
-      autoName: string,
-      finalName: string,
+      folderName: string,
+      seqIndex: number | null,
       isExtra: boolean
     ) => {
+      const finalName =
+        seqIndex !== null && hasTokenColumns
+          ? composeFolderNameFromOrder(folderName, seqIndex, activeSegmentOrder, layersById)
+          : folderName;
       const targetName = finalName || 'Нова_папка';
       const hasBadChars = hasInvalidWindowsChars(finalName);
       const sanitizedName = sanitizeWindowsPath(targetName);
@@ -150,9 +447,10 @@ export function MassFolderCreator({
         key,
         index,
         rawName,
-        autoName,
-        finalName,
+        folderName,
+        seqIndex,
         isExtra,
+        finalName,
         hasBadChars,
         sanitizedName,
         fullPreviewPath,
@@ -161,10 +459,9 @@ export function MassFolderCreator({
 
     parsedNames.forEach((raw, idx) => {
       if (removedIndices[idx]) return;
-      const autoName = applyNumberingToFolder(raw, visibleSequence, numbering);
       const custom = manualEdits[idx];
-      const finalName = custom !== undefined ? custom : autoName;
-      pushRow(`parsed-${idx}`, idx, raw, autoName, finalName, false);
+      const folderName = custom !== undefined ? custom : raw;
+      pushRow(`parsed-${idx}`, idx, raw, folderName, visibleSequence, false);
       visibleSequence += 1;
     });
 
@@ -174,13 +471,22 @@ export function MassFolderCreator({
         parsedNames.length + eIdx,
         extra.name,
         extra.name,
-        extra.name,
+        null,
         true
       );
     });
 
     return baseItems;
-  }, [parsedNames, removedIndices, numbering, manualEdits, extraFolders, fullBasePath]);
+  }, [
+    parsedNames,
+    removedIndices,
+    manualEdits,
+    extraFolders,
+    fullBasePath,
+    hasTokenColumns,
+    activeSegmentOrder,
+    layersById,
+  ]);
 
   const activeFolderNames = useMemo(() => {
     const names: string[] = [];
@@ -208,16 +514,19 @@ export function MassFolderCreator({
   const filteredPreviewRows = useMemo(() => {
     const q = previewSearch.trim().toLowerCase();
     if (!q) return previewRows;
-    return previewRows.filter((r) => r.finalName.toLowerCase().includes(q));
+    return previewRows.filter(
+      (r) =>
+        r.finalName.toLowerCase().includes(q) ||
+        r.folderName.toLowerCase().includes(q)
+    );
   }, [previewRows, previewSearch]);
 
-
   const exampleTokenPreview = useMemo(() => {
-    if (numbering.mode === 'none') return 'Назва_папки';
-    const first = applyNumberingToFolder('Назва_папки', 0, numbering);
-    const second = applyNumberingToFolder('Назва_папки', 1, numbering);
+    if (!hasTokenColumns) return 'Назва_папки';
+    const first = composeFolderNameFromOrder('Папка', 0, activeSegmentOrder, layersById);
+    const second = composeFolderNameFromOrder('Папка', 1, activeSegmentOrder, layersById);
     return `${first}  ·  ${second}`;
-  }, [numbering]);
+  }, [hasTokenColumns, activeSegmentOrder, layersById]);
 
   const hasManualEdits =
     Object.keys(manualEdits).length > 0 ||
@@ -523,7 +832,7 @@ export function MassFolderCreator({
             </div>
 
             {/* Numbering Configuration Section */}
-            <div className="p-4 border-t border-[var(--fc-border)] bg-[var(--fc-subpanel)] space-y-4 flex-1">
+            <div className="p-4 border-t border-[var(--fc-border)] bg-[var(--fc-subpanel)] space-y-3.5 flex-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-semibold text-[var(--fc-text)]">
                   2. Нумерація та крок
@@ -533,32 +842,113 @@ export function MassFolderCreator({
                 </span>
               </div>
 
-              {/* Numbering Mode Switcher */}
-              <div className="grid grid-cols-3 gap-1 p-1 bg-[var(--fc-well)] border border-[var(--fc-border)] rounded">
-                {(
-                  [
-                    { id: 'none', label: 'Без нумерації' },
-                    { id: 'number', label: 'Число (крок)' },
-                    { id: 'word', label: 'Слово / літери' },
-                  ] as { id: NumberingMode; label: string }[]
-                ).map((modeOpt) => (
-                  <button
-                    key={modeOpt.id}
-                    type="button"
-                    onClick={() => setNumbering((prev) => ({ ...prev, mode: modeOpt.id }))}
-                    style={numbering.mode === modeOpt.id ? { backgroundColor: 'var(--fc-primary-btn)' } : undefined}
-                    className={`px-2 py-1.5 text-xs font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 ${
-                      numbering.mode === modeOpt.id
-                        ? 'text-white'
-                        : 'text-[var(--fc-muted)] hover:text-[var(--fc-text)]'
-                    }`}
+              {/* Unified Numbering Type Dropdown + '+' Add Button */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="num-type-select"
+                    className="block text-xs text-[var(--fc-muted)]"
                   >
-                    {modeOpt.label}
+                    {editingLayerId ? 'Редагування шару:' : 'Тип нумерації:'}
+                  </label>
+                  {editingLayerId && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingLayerId(null)}
+                      className="text-xs text-[var(--fc-accent)] hover:underline"
+                    >
+                      Готово
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    id="num-type-select"
+                    value={activeUnifiedType}
+                    onChange={(e) => {
+                      const val = e.target.value as UnifiedNumType;
+                      if (editingLayerId && val === 'none') {
+                        handleRemoveSegment(editingLayerId);
+                        return;
+                      }
+                      updateActiveConfig((prev) => applyUnifiedTypeToConfig(prev, val));
+                    }}
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
+                  >
+                    <option value="none">Без нумерації</option>
+                    <option value="number">Число з кроком (01, 02, 03...)</option>
+                    <option value="static_word">Слово (текст без числа)</option>
+                    <option value="word_plus_num">Слово + число з кроком (Етап 01...)</option>
+                    <option value="word_list">Перелік слів через кому з кроком</option>
+                    <option value="latin_letters">Латинські літери (A, B, C...) з кроком</option>
+                    <option value="ukrainian_letters">Українські літери (А, Б, В...) з кроком</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={handleAddNumberingLayer}
+                    title="Додати ще одну нумерацію або слово"
+                    aria-label="Додати ще одну нумерацію або слово"
+                    style={{ backgroundColor: 'var(--fc-primary-btn)' }}
+                    className="inline-flex items-center justify-center w-8 h-8 rounded text-white hover:brightness-110 active:brightness-95 transition-all shrink-0"
+                  >
+                    <Plus className="w-4 h-4" aria-hidden="true" />
                   </button>
-                ))}
+                </div>
               </div>
 
-              {numbering.mode === 'number' && (
+              {/* Added Layers List */}
+              {layers.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-[var(--fc-subtle)]">
+                    <span>Додані шари ({layers.length}):</span>
+                    <button
+                      type="button"
+                      onClick={handleClearAllLayers}
+                      className="text-[var(--fc-muted)] hover:text-red-500 transition-colors"
+                    >
+                      Очистити всі
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {layers.map((layer, lIdx) => {
+                      const isEditing = editingLayerId === layer.id;
+                      return (
+                        <div
+                          key={layer.id}
+                          className={`inline-flex items-center gap-1 pl-2 pr-1 py-1 text-xs rounded border transition-colors ${
+                            isEditing
+                              ? 'bg-[var(--fc-surface-hover)] border-[var(--fc-accent)] text-[var(--fc-accent)]'
+                              : 'bg-[var(--fc-well)] border-[var(--fc-border)] text-[var(--fc-text)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingLayerId((cur) => (cur === layer.id ? null : layer.id))
+                            }
+                            title="Натисніть, щоб змінити параметри шару"
+                            className="font-mono text-[11px] hover:underline truncate max-w-[150px]"
+                          >
+                            {lIdx + 1}. {getLayerColumnLabel(layer)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSegment(layer.id)}
+                            title="Видалити шар"
+                            aria-label={`Видалити ${getLayerColumnLabel(layer)}`}
+                            className="p-0.5 text-[var(--fc-subtle)] hover:text-red-500 rounded transition-colors"
+                          >
+                            <X className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {activeLayer.mode === 'number' && (
                 <div className="space-y-3">
                   <div className="grid grid-cols-3 gap-2.5">
                     <div>
@@ -571,9 +961,9 @@ export function MassFolderCreator({
                       <input
                         id="num-start"
                         type="number"
-                        value={numbering.startNumber}
+                        value={activeLayer.startNumber}
                         onChange={(e) =>
-                          setNumbering((p) => ({
+                          updateActiveConfig((p) => ({
                             ...p,
                             startNumber: Number(e.target.value) || 0,
                           }))
@@ -592,9 +982,9 @@ export function MassFolderCreator({
                         id="num-step"
                         type="number"
                         min={1}
-                        value={numbering.step}
+                        value={activeLayer.step}
                         onChange={(e) =>
-                          setNumbering((p) => ({
+                          updateActiveConfig((p) => ({
                             ...p,
                             step: Math.max(1, Number(e.target.value) || 1),
                           }))
@@ -611,9 +1001,9 @@ export function MassFolderCreator({
                       </label>
                       <select
                         id="num-digits"
-                        value={numbering.padDigits}
+                        value={activeLayer.padDigits}
                         onChange={(e) =>
-                          setNumbering((p) => ({
+                          updateActiveConfig((p) => ({
                             ...p,
                             padDigits: Number(e.target.value) as 1 | 2 | 3 | 4,
                           }))
@@ -635,9 +1025,9 @@ export function MassFolderCreator({
                       <button
                         key={presetStep}
                         type="button"
-                        onClick={() => setNumbering((p) => ({ ...p, step: presetStep }))}
+                        onClick={() => updateActiveConfig((p) => ({ ...p, step: presetStep }))}
                         className={`px-2 py-0.5 text-xs font-mono tabular-nums rounded border transition-colors ${
-                          numbering.step === presetStep
+                          activeLayer.step === presetStep
                             ? 'bg-[var(--fc-surface-hover)] border-[var(--fc-accent)] text-[var(--fc-accent)]'
                             : 'bg-[var(--fc-well)] border-[var(--fc-border)] text-[var(--fc-muted)] hover:text-[var(--fc-text)]'
                         }`}
@@ -649,173 +1039,146 @@ export function MassFolderCreator({
                 </div>
               )}
 
-              {numbering.mode === 'word' && (
+              {activeLayer.mode === 'word' && (
                 <div className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label
-                        htmlFor="word-style"
-                        className="block text-xs text-[var(--fc-muted)] mb-1"
-                      >
-                        Режим слова / символу
-                      </label>
-                      <select
-                        id="word-style"
-                        value={numbering.wordStyle}
-                        onChange={(e) => {
-                          const style = e.target.value as WordNumberingStyle;
-                          setNumbering((p) => ({
-                            ...p,
-                            wordStyle: style,
-                            wordText:
-                              style === 'word_list' && !p.wordText.includes(',')
-                                ? 'Січень, Лютий, Березень, Квітень, Травень, Червень'
-                                : style === 'word_plus_num' && p.wordText.includes(',')
-                                ? 'Етап'
-                                : p.wordText,
-                          }));
-                        }}
-                        className="w-full px-2.5 py-1.5 text-xs bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
-                      >
-                        <option value="word_plus_num">Слово + число з кроком</option>
-                        <option value="word_list">Перелік слів через кому</option>
-                        <option value="latin_letters">Латинські літери (A, B, C...)</option>
-                        <option value="ukrainian_letters">Українські літери (А, Б, В...)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="word-step"
-                        className="block text-xs text-[var(--fc-muted)] mb-1"
-                      >
-                        {numbering.wordStyle === 'word_plus_num'
-                          ? 'Крок числа'
-                          : 'Крок слова / літери'}
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          id="word-step"
-                          type="number"
-                          min={1}
-                          value={
-                            numbering.wordStyle === 'word_plus_num'
-                              ? numbering.step
-                              : numbering.wordStep
-                          }
-                          onChange={(e) => {
-                            const val = Math.max(1, Number(e.target.value) || 1);
-                            setNumbering((p) =>
-                              p.wordStyle === 'word_plus_num'
-                                ? { ...p, step: val }
-                                : { ...p, wordStep: val }
-                            );
-                          }}
-                          className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
-                        />
-                        {[1, 2, 3].map((s) => {
-                          const current =
-                            numbering.wordStyle === 'word_plus_num'
-                              ? numbering.step
-                              : numbering.wordStep;
-                          return (
-                            <button
-                              key={s}
-                              type="button"
-                              onClick={() =>
-                                setNumbering((p) =>
-                                  p.wordStyle === 'word_plus_num'
-                                    ? { ...p, step: s }
-                                    : { ...p, wordStep: s }
-                                )
-                              }
-                              className={`px-2 py-1.5 text-xs font-mono rounded border transition-colors ${
-                                current === s
-                                  ? 'bg-[var(--fc-surface-hover)] border-[var(--fc-accent)] text-[var(--fc-accent)]'
-                                  : 'bg-[var(--fc-well)] border-[var(--fc-border)] text-[var(--fc-muted)]'
-                              }`}
-                            >
-                              {s}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-
-                  {(numbering.wordStyle === 'word_plus_num' ||
-                    numbering.wordStyle === 'word_list') && (
+                  {(activeLayer.wordStyle === 'static_word' ||
+                    activeLayer.wordStyle === 'word_plus_num' ||
+                    activeLayer.wordStyle === 'word_list') && (
                     <div>
                       <label
                         htmlFor="word-text-input"
                         className="block text-xs text-[var(--fc-muted)] mb-1"
                       >
-                        {numbering.wordStyle === 'word_plus_num'
+                        {activeLayer.wordStyle === 'static_word'
+                          ? 'Слово або текст (додається до кожної папки)'
+                          : activeLayer.wordStyle === 'word_plus_num'
                           ? 'Слово для нумерації (напр. Етап, Том, Частина)'
                           : 'Слова через кому (використовуються з обраним кроком)'}
                       </label>
                       <input
                         id="word-text-input"
                         type="text"
-                        value={numbering.wordText}
+                        value={activeLayer.wordText}
                         onChange={(e) =>
-                          setNumbering((p) => ({ ...p, wordText: e.target.value }))
+                          updateActiveConfig((p) => ({ ...p, wordText: e.target.value }))
                         }
                         placeholder={
-                          numbering.wordStyle === 'word_plus_num'
-                            ? 'Етап'
-                            : 'Перший, Другий, Третій, Четвертий'
+                          activeLayer.wordStyle === 'word_list'
+                            ? 'Перший, Другий, Третій, Четвертий'
+                            : 'Етап'
                         }
                         className="w-full px-3 py-1.5 text-sm bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
                       />
                     </div>
                   )}
 
-                  {numbering.wordStyle === 'word_plus_num' && (
-                    <div className="grid grid-cols-2 gap-2.5">
+                  {activeLayer.wordStyle !== 'static_word' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
-                        <label htmlFor="wpn-start" className="block text-xs text-[var(--fc-muted)] mb-1">
-                          Початкове число
-                        </label>
-                        <input
-                          id="wpn-start"
-                          type="number"
-                          value={numbering.startNumber}
-                          onChange={(e) =>
-                            setNumbering((p) => ({
-                              ...p,
-                              startNumber: Number(e.target.value) || 0,
-                            }))
-                          }
-                          className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="wpn-pad" className="block text-xs text-[var(--fc-muted)] mb-1">
-                          Розрядність
-                        </label>
-                        <select
-                          id="wpn-pad"
-                          value={numbering.padDigits}
-                          onChange={(e) =>
-                            setNumbering((p) => ({
-                              ...p,
-                              padDigits: Number(e.target.value) as 1 | 2 | 3 | 4,
-                            }))
-                          }
-                          className="w-full px-2 py-1.5 text-sm font-mono bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
+                        <label
+                          htmlFor="word-step"
+                          className="block text-xs text-[var(--fc-muted)] mb-1"
                         >
-                          <option value={1}>1, 2, 3</option>
-                          <option value={2}>01, 02, 03</option>
-                          <option value={3}>001, 002</option>
-                        </select>
+                          {activeLayer.wordStyle === 'word_plus_num'
+                            ? 'Крок числа'
+                            : 'Крок слова / літери'}
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            id="word-step"
+                            type="number"
+                            min={1}
+                            value={
+                              activeLayer.wordStyle === 'word_plus_num'
+                                ? activeLayer.step
+                                : activeLayer.wordStep
+                            }
+                            onChange={(e) => {
+                              const val = Math.max(1, Number(e.target.value) || 1);
+                              updateActiveConfig((p) =>
+                                p.wordStyle === 'word_plus_num'
+                                  ? { ...p, step: val }
+                                  : { ...p, wordStep: val }
+                              );
+                            }}
+                            className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
+                          />
+                          {[1, 2, 3].map((s) => {
+                            const current =
+                              activeLayer.wordStyle === 'word_plus_num'
+                                ? activeLayer.step
+                                : activeLayer.wordStep;
+                            return (
+                              <button
+                                key={s}
+                                type="button"
+                                onClick={() =>
+                                  updateActiveConfig((p) =>
+                                    p.wordStyle === 'word_plus_num'
+                                      ? { ...p, step: s }
+                                      : { ...p, wordStep: s }
+                                  )
+                                }
+                                className={`px-2 py-1.5 text-xs font-mono rounded border transition-colors ${
+                                  current === s
+                                    ? 'bg-[var(--fc-surface-hover)] border-[var(--fc-accent)] text-[var(--fc-accent)]'
+                                    : 'bg-[var(--fc-well)] border-[var(--fc-border)] text-[var(--fc-muted)]'
+                                }`}
+                              >
+                                {s}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
+
+                      {activeLayer.wordStyle === 'word_plus_num' && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label htmlFor="wpn-start" className="block text-xs text-[var(--fc-muted)] mb-1">
+                              Початок
+                            </label>
+                            <input
+                              id="wpn-start"
+                              type="number"
+                              value={activeLayer.startNumber}
+                              onChange={(e) =>
+                                updateActiveConfig((p) => ({
+                                  ...p,
+                                  startNumber: Number(e.target.value) || 0,
+                                }))
+                              }
+                              className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="wpn-pad" className="block text-xs text-[var(--fc-muted)] mb-1">
+                              Цифр
+                            </label>
+                            <select
+                              id="wpn-pad"
+                              value={activeLayer.padDigits}
+                              onChange={(e) =>
+                                updateActiveConfig((p) => ({
+                                  ...p,
+                                  padDigits: Number(e.target.value) as 1 | 2 | 3 | 4,
+                                }))
+                              }
+                              className="w-full px-2 py-1.5 text-sm font-mono bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
+                            >
+                              <option value={1}>1, 2</option>
+                              <option value={2}>01, 02</option>
+                              <option value={3}>001</option>
+                            </select>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               )}
 
-              {numbering.mode !== 'none' && (
+              {activeLayer.mode !== 'none' && (
                 <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[var(--fc-border)]">
                   <div>
                     <label htmlFor="num-pos" className="block text-xs text-[var(--fc-muted)] mb-1">
@@ -823,12 +1186,9 @@ export function MassFolderCreator({
                     </label>
                     <select
                       id="num-pos"
-                      value={numbering.position}
+                      value={activeLayer.position}
                       onChange={(e) =>
-                        setNumbering((p) => ({
-                          ...p,
-                          position: e.target.value as NumberingPosition,
-                        }))
+                        handlePositionChange(e.target.value as NumberingPosition)
                       }
                       className="w-full px-2.5 py-1.5 text-xs bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
                     >
@@ -843,9 +1203,9 @@ export function MassFolderCreator({
                     </label>
                     <select
                       id="num-sep"
-                      value={numbering.separator}
+                      value={activeLayer.separator}
                       onChange={(e) =>
-                        setNumbering((p) => ({
+                        updateActiveConfig((p) => ({
                           ...p,
                           separator: e.target.value as '_' | '-' | ' ' | '. ',
                         }))
@@ -967,10 +1327,18 @@ export function MassFolderCreator({
 
             {/* Editable Preview Header */}
             <div className="px-4 py-2.5 border-b border-[var(--fc-border)] bg-[var(--fc-subpanel)] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs text-[var(--fc-muted)] tabular-nums">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fc-muted)] tabular-nums">
                 <span className="font-semibold text-[var(--fc-text)]">Попередній перегляд</span>
                 <span aria-hidden="true">·</span>
                 <span>{activeFolderNames.length} папок</span>
+                {hasTokenColumns && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[var(--fc-accent)]">
+                      Перетягуйте стовпці мишкою для зміни порядку
+                    </span>
+                  </>
+                )}
                 {invalidCount > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -1021,8 +1389,8 @@ export function MassFolderCreator({
               </div>
             </div>
 
-            {/* Editable Folder Preview List */}
-            <div className="flex-1 overflow-y-auto max-h-[360px] min-h-[240px] bg-[var(--fc-well)] divide-y divide-[var(--fc-border)]/40">
+            {/* Editable Multi-Column Draggable Folder Preview Table */}
+            <div className="flex-1 overflow-auto max-h-[360px] min-h-[240px] bg-[var(--fc-well)]">
               {filteredPreviewRows.length === 0 ? (
                 <div className="p-10 text-center space-y-2">
                   <p className="text-sm text-[var(--fc-muted)]">
@@ -1032,77 +1400,187 @@ export function MassFolderCreator({
                   </p>
                 </div>
               ) : (
-                filteredPreviewRows.map((row, displayIdx) => {
-                  const isModified = !row.isExtra && manualEdits[row.index] !== undefined;
-                  const stepToken =
-                    numbering.mode !== 'none' && !row.isExtra
-                      ? formatTokenForIndex(displayIdx, numbering)
-                      : String(displayIdx + 1).padStart(2, '0');
+                <table className="w-full border-collapse text-left">
+                  <thead
+                    style={{ backgroundColor: 'var(--fc-header-band)' }}
+                    className="sticky top-0 z-10 border-b border-[var(--fc-border)]"
+                  >
+                    <tr className="text-[11px] font-semibold text-[var(--fc-muted)]">
+                      <th className="w-10 px-2.5 py-2 text-right font-mono select-none">#</th>
+                      {activeSegmentOrder.map((segId) => {
+                        const isFolder = segId === FOLDER_SEGMENT_ID;
+                        const cfg = isFolder ? null : layersById[segId];
+                        const isDragging = draggingSegId === segId;
+                        const label = isFolder
+                          ? 'Назва папки'
+                          : cfg
+                          ? getLayerColumnLabel(cfg)
+                          : '';
 
-                  return (
-                    <div
-                      key={row.key}
-                      className="group px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--fc-surface)] transition-colors"
-                    >
-                      <span className="w-8 text-right text-[11px] font-mono tabular-nums text-[var(--fc-subtle)] shrink-0">
-                        {stepToken}
-                      </span>
-
-                      <Folder
-                        className={`w-4 h-4 shrink-0 ${
-                          row.hasBadChars ? 'text-amber-500' : 'text-[var(--fc-accent)]'
-                        }`}
-                        aria-hidden="true"
-                      />
-
-                      <div className="flex-1 min-w-0">
-                        <input
-                          type="text"
-                          value={row.finalName}
-                          onChange={(e) => handleRowNameChange(row, e.target.value)}
-                          aria-label={`Редагувати назву папки ${displayIdx + 1}`}
-                          className="w-full px-2 py-1 text-sm font-mono bg-transparent hover:bg-[var(--fc-well)] focus:bg-[var(--fc-well)] border border-transparent hover:border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none transition-colors"
-                        />
-                        <div className="px-2 text-[11px] font-mono text-[var(--fc-subtle)] truncate">
-                          {row.fullPreviewPath}
-                          {row.hasBadChars && (
-                            <span className="text-amber-500 ml-2">
-                              → {row.sanitizedName}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        {isModified && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setManualEdits((prev) => {
-                                const copy = { ...prev };
-                                delete copy[row.index];
-                                return copy;
-                              })
+                        return (
+                          <th
+                            key={segId}
+                            ref={(el) => {
+                              headerRefs.current[segId] = el;
+                            }}
+                            onPointerDown={(e) => {
+                              if (e.button !== 0 || !hasTokenColumns) return;
+                              if ((e.target as HTMLElement).closest('button')) return;
+                              e.preventDefault();
+                              setDraggingSegId(segId);
+                            }}
+                            title={
+                              hasTokenColumns
+                                ? 'Перетягніть мишкою, щоб змінити порядок стовпця'
+                                : undefined
                             }
-                            title="Повернути автоматичну назву"
-                            className="p-1.5 text-[var(--fc-accent)] hover:bg-[var(--fc-surface-hover)] rounded transition-colors"
+                            className={`px-2 py-2 border-l border-[var(--fc-border)]/60 select-none whitespace-nowrap transition-colors ${
+                              hasTokenColumns ? 'cursor-grab active:cursor-grabbing' : ''
+                            } ${
+                              isDragging
+                                ? 'bg-[var(--fc-surface-hover)] text-[var(--fc-accent)]'
+                                : !isFolder
+                                ? 'text-[var(--fc-accent)] hover:bg-[var(--fc-surface)]'
+                                : 'text-[var(--fc-text)] hover:bg-[var(--fc-surface)]'
+                            }`}
                           >
-                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleRowRemove(row)}
-                          title="Вилучити папку зі списку"
-                          aria-label={`Вилучити ${row.finalName}`}
-                          className="p-1.5 text-[var(--fc-subtle)] hover:text-red-500 hover:bg-[var(--fc-surface-hover)] rounded transition-colors"
+                            <div className="inline-flex items-center gap-1">
+                              {hasTokenColumns && (
+                                <GripVertical
+                                  className="w-3 h-3 text-[var(--fc-subtle)] shrink-0"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span>{label}</span>
+                              {!isFolder && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveSegment(segId)}
+                                  title="Прибрати стовпець"
+                                  aria-label={`Прибрати стовпець ${label}`}
+                                  className="ml-0.5 p-0.5 text-[var(--fc-subtle)] hover:text-red-500 rounded transition-colors"
+                                >
+                                  <X className="w-3 h-3" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          </th>
+                        );
+                      })}
+                      <th className="px-3 py-2 border-l border-[var(--fc-border)]/60 select-none whitespace-nowrap">
+                        Повний шлях на диску
+                      </th>
+                      <th className="w-16 px-2 py-2 text-right select-none" aria-label="Дії" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--fc-border)]/40">
+                    {filteredPreviewRows.map((row, displayIdx) => {
+                      const isModified = !row.isExtra && manualEdits[row.index] !== undefined;
+                      const indexLabel = String(displayIdx + 1).padStart(2, '0');
+
+                      return (
+                        <tr
+                          key={row.key}
+                          className="group hover:bg-[var(--fc-surface)] transition-colors"
                         >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
+                          <td className="px-2.5 py-1.5 text-right text-[11px] font-mono tabular-nums text-[var(--fc-subtle)]">
+                            {indexLabel}
+                          </td>
+
+                          {activeSegmentOrder.map((segId) => {
+                            const isDragging = draggingSegId === segId;
+                            if (segId === FOLDER_SEGMENT_ID) {
+                              return (
+                                <td
+                                  key={segId}
+                                  className={`px-1.5 py-1 border-l border-[var(--fc-border)]/40 min-w-[160px] ${
+                                    isDragging ? 'bg-[var(--fc-surface-hover)]/40' : ''
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <Folder
+                                      className={`w-3.5 h-3.5 shrink-0 ${
+                                        row.hasBadChars ? 'text-amber-500' : 'text-[var(--fc-accent)]'
+                                      }`}
+                                      aria-hidden="true"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={row.folderName}
+                                      onChange={(e) => handleRowNameChange(row, e.target.value)}
+                                      aria-label={`Редагувати назву папки ${displayIdx + 1}`}
+                                      className="w-full min-w-[120px] px-1.5 py-1 text-xs font-mono bg-transparent hover:bg-[var(--fc-well)] focus:bg-[var(--fc-well)] border border-transparent hover:border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none transition-colors"
+                                    />
+                                  </div>
+                                </td>
+                              );
+                            }
+
+                            const cfg = layersById[segId];
+                            const tokVal =
+                              row.seqIndex !== null && cfg
+                                ? formatTokenForIndex(row.seqIndex, cfg)
+                                : '—';
+
+                            return (
+                              <td
+                                key={segId}
+                                className={`px-2.5 py-1.5 border-l border-[var(--fc-border)]/40 text-xs font-mono whitespace-nowrap ${
+                                  isDragging
+                                    ? 'bg-[var(--fc-surface-hover)]/40 text-[var(--fc-accent)]'
+                                    : 'text-[var(--fc-accent)]'
+                                }`}
+                              >
+                                {tokVal || '—'}
+                              </td>
+                            );
+                          })}
+
+                          <td className="px-3 py-1.5 border-l border-[var(--fc-border)]/40 text-[11px] font-mono text-[var(--fc-subtle)] max-w-[280px]">
+                            <div className="truncate" title={row.fullPreviewPath}>
+                              {row.fullPreviewPath}
+                              {row.hasBadChars && (
+                                <span className="text-amber-500 ml-1.5">
+                                  → {row.sanitizedName}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="px-2 py-1 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-0.5">
+                              {isModified && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setManualEdits((prev) => {
+                                      const copy = { ...prev };
+                                      delete copy[row.index];
+                                      return copy;
+                                    })
+                                  }
+                                  title="Повернути автоматичну назву"
+                                  className="p-1 text-[var(--fc-accent)] hover:bg-[var(--fc-surface-hover)] rounded transition-colors"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleRowRemove(row)}
+                                title="Вилучити папку зі списку"
+                                aria-label={`Вилучити ${row.finalName}`}
+                                className="p-1 text-[var(--fc-subtle)] hover:text-red-500 hover:bg-[var(--fc-surface-hover)] rounded transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               )}
             </div>
 

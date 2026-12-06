@@ -19,14 +19,19 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION             L"1.0.15"
-#define APP_LAST_UPDATED        L"06.12.2026, 00:49"
+#define APP_VERSION             L"1.0.16"
+#define APP_LAST_UPDATED        L"06.12.2026, 01:12"
 #define APP_DEVELOPER           L"Developed by Artem Leonidovych"
 #define OFFICIAL_GH_REPO        L"ArtemLeonidovich/Folder-CREATTOR"
 #define SHARED_APP_HOST         L"ais-pre-jffvusxiawrt6tpswe5lg4-683879644881.europe-west1.run.app"
 #define WM_APP_UPD_DONE         (WM_APP + 1)
 #define WM_APP_MANUAL_UPD_DONE  (WM_APP + 2)
 #define WM_APP_APPLY_UPD_DONE   (WM_APP + 3)
+#define WM_APP_COL_REORDER      (WM_APP + 4)
+
+#define MAX_NUM_LAYERS          12
+#define SEG_FOLDER              0
+#define SEG_DRAFT               (-1)
 
 #define LOGO_SM_W         72
 #define LOGO_SM_H         62
@@ -72,6 +77,9 @@ enum {
     IDC_EDIT_INPUT,
 
     IDC_CMB_NUM_MODE,
+    IDC_BTN_ADD_LAYER,
+    IDC_CMB_LAYERS,
+    IDC_BTN_DEL_LAYER,
     IDC_EDIT_START,
     IDC_EDIT_STEP,
     IDC_CMB_DIGITS,
@@ -114,11 +122,24 @@ enum {
 
 typedef struct {
     wchar_t *raw;
+    wchar_t *folderName;
     wchar_t *finalName;
     int parsedIdx;
+    int seqIndex;
     bool isEdited;
     bool isExtra;
 } FolderRow;
+
+typedef struct {
+    int id;
+    int mode;       // 1..6 (1=num, 2=static_word, 3=word+num, 4=word_list, 5=latin, 6=ukr)
+    int startNum;
+    int step;
+    int digits;     // 1..4
+    wchar_t word[256];
+    int pos;        // 0=prefix, 1=suffix
+    int sepIdx;     // 0="_", 1="-", 2=" ", 3=". "
+} NumLayer;
 
 // Global State
 static HWND g_hwndMain = NULL;
@@ -139,10 +160,21 @@ static HWND g_btnSettings;
 
 // Left controls
 static HWND g_lblLeftHdr, g_cmbDelim, g_btnSampleList, g_btnSampleComma, g_btnClear, g_editInput;
-static HWND g_lblNumHdr, g_lblNumMode, g_cmbNumMode;
+static HWND g_lblNumHdr, g_lblNumMode, g_cmbNumMode, g_btnAddLayer;
+static HWND g_lblLayers, g_cmbLayers, g_btnDelLayer;
 static HWND g_lblStart, g_editStart, g_lblStep, g_editStep, g_lblDigits, g_cmbDigits;
 static HWND g_lblWord, g_editWord, g_lblPos, g_cmbPos, g_lblSep, g_cmbSep;
 static HWND g_lblNumPreview;
+
+// Multi-layer numbering state & column ordering
+static NumLayer g_layers[MAX_NUM_LAYERS];
+static int g_layerCount = 0;
+static int g_nextLayerId = 1;
+static int g_segOrder[MAX_NUM_LAYERS + 2] = { SEG_FOLDER };
+static int g_segOrderCount = 1;
+static int g_lastColOrder[MAX_NUM_LAYERS + 2];
+static int g_lastColOrderCount = -1;
+static WNDPROC g_origListProc = NULL;
 
 // Right controls
 static HWND g_lblRightHdr, g_lblDrive, g_cmbDrive, g_lblSubPath, g_editSubPath, g_btnBrowse;
@@ -180,6 +212,7 @@ static int g_brandBmpH = 0;
 static void layout_controls(int W, int H);
 static void rebuild_fonts_and_brushes(void);
 static void apply_fonts_to_all(void);
+static void rebuild_preview(void);
 
 static int sc(int px) {
     return (px * g_uiScale + 50) / 100;
@@ -336,6 +369,7 @@ static void load_ini_settings(void) {
 static void free_rows(void) {
     for (int i = 0; i < g_rowCount; i++) {
         free(g_rows[i].raw);
+        free(g_rows[i].folderName);
         free(g_rows[i].finalName);
     }
     free(g_rows);
@@ -391,7 +425,8 @@ static void set_removed_parsed(int idx, bool rem) {
     g_removedParsed[idx] = rem;
 }
 
-static void add_row(const wchar_t *raw, const wchar_t *finalName, int parsedIdx, bool isEdited, bool isExtra) {
+static void add_row(const wchar_t *raw, const wchar_t *folderName, const wchar_t *finalName,
+                    int parsedIdx, int seqIndex, bool isEdited, bool isExtra) {
     if (g_rowCount >= g_rowCap) {
         int nextCap = g_rowCap == 0 ? 32 : g_rowCap * 2;
         FolderRow *next = (FolderRow *)realloc(g_rows, nextCap * sizeof(FolderRow));
@@ -400,8 +435,10 @@ static void add_row(const wchar_t *raw, const wchar_t *finalName, int parsedIdx,
         g_rowCap = nextCap;
     }
     g_rows[g_rowCount].raw = wdup(raw);
+    g_rows[g_rowCount].folderName = wdup(folderName);
     g_rows[g_rowCount].finalName = wdup(finalName);
     g_rows[g_rowCount].parsedIdx = parsedIdx;
+    g_rows[g_rowCount].seqIndex = seqIndex;
     g_rows[g_rowCount].isEdited = isEdited;
     g_rows[g_rowCount].isExtra = isExtra;
     g_rowCount++;
@@ -544,45 +581,85 @@ static void index_to_alphabet(int index, const wchar_t *alphabet, wchar_t *out, 
     out[k] = L'\0';
 }
 
-static void format_numbering_token(int index, wchar_t *out, size_t outCap) {
-    out[0] = L'\0';
-    int mode = (int)SendMessageW(g_cmbNumMode, CB_GETCURSEL, 0, 0);
-    if (mode <= 0) return;
-
-    int start = parse_int_from_edit(g_editStart, 1);
-    int step = parse_int_from_edit(g_editStep, 1);
-    if (step < 1) step = 1;
-
+static void read_draft_layer(NumLayer *out) {
+    memset(out, 0, sizeof(*out));
+    out->id = SEG_DRAFT;
+    out->mode = (int)SendMessageW(g_cmbNumMode, CB_GETCURSEL, 0, 0);
+    out->startNum = parse_int_from_edit(g_editStart, 1);
+    out->step = parse_int_from_edit(g_editStep, 1);
+    if (out->step < 1) out->step = 1;
     int digitsIdx = (int)SendMessageW(g_cmbDigits, CB_GETCURSEL, 0, 0);
-    int digits = (digitsIdx >= 0 && digitsIdx <= 3) ? (digitsIdx + 1) : 2;
+    out->digits = (digitsIdx >= 0 && digitsIdx <= 3) ? (digitsIdx + 1) : 2;
+    wchar_t *wordRaw = get_window_text_alloc(g_editWord);
+    wchar_t *wt = trim_ws(wordRaw);
+    wcsncpy(out->word, wt, 255);
+    out->word[255] = L'\0';
+    free(wordRaw);
+    out->pos = (int)SendMessageW(g_cmbPos, CB_GETCURSEL, 0, 0);
+    if (out->pos < 0 || out->pos > 1) out->pos = 0;
+    out->sepIdx = (int)SendMessageW(g_cmbSep, CB_GETCURSEL, 0, 0);
+    if (out->sepIdx < 0 || out->sepIdx > 3) out->sepIdx = 0;
+}
+
+static const NumLayer *find_layer_by_id(int segId, const NumLayer *draft) {
+    if (segId == SEG_DRAFT) {
+        return (draft && draft->mode > 0) ? draft : NULL;
+    }
+    for (int i = 0; i < g_layerCount; i++) {
+        if (g_layers[i].id == segId) return &g_layers[i];
+    }
+    return NULL;
+}
+
+static const wchar_t *get_sep_str(int sepIdx) {
+    if (sepIdx == 1) return L"-";
+    if (sepIdx == 2) return L" ";
+    if (sepIdx == 3) return L". ";
+    return L"_";
+}
+
+static void format_layer_token(const NumLayer *L, int index, wchar_t *out, size_t outCap) {
+    out[0] = L'\0';
+    if (!L || L->mode <= 0) return;
+
+    int start = L->startNum;
+    int step = L->step < 1 ? 1 : L->step;
+    int digits = (L->digits >= 1 && L->digits <= 4) ? L->digits : 2;
 
     int numVal = start + index * step;
     wchar_t numBuf[64];
     wchar_t fmt[16];
     _snwprintf(fmt, 15, L"%%0%dd", digits);
     _snwprintf(numBuf, 63, fmt, numVal);
+    numBuf[63] = L'\0';
 
-    if (mode == 1) {
+    if (L->mode == 1) {
         wcsncpy(out, numBuf, outCap - 1);
         out[outCap - 1] = L'\0';
         return;
     }
 
-    wchar_t *wordRaw = get_window_text_alloc(g_editWord);
-    wchar_t *wordTrim = trim_ws(wordRaw);
-
-    if (mode == 2) {
-        const wchar_t *label = wcslen(wordTrim) > 0 ? wordTrim : L"Етап";
-        _snwprintf(out, outCap - 1, L"%ls %ls", label, numBuf);
+    if (L->mode == 2) {
+        const wchar_t *label = wcslen(L->word) > 0 ? L->word : L"Етап";
+        wcsncpy(out, label, outCap - 1);
         out[outCap - 1] = L'\0';
-        free(wordRaw);
         return;
     }
 
-    if (mode == 3) {
+    if (L->mode == 3) {
+        const wchar_t *label = wcslen(L->word) > 0 ? L->word : L"Етап";
+        _snwprintf(out, outCap - 1, L"%ls %ls", label, numBuf);
+        out[outCap - 1] = L'\0';
+        return;
+    }
+
+    if (L->mode == 4) {
+        wchar_t wordCopy[256];
+        wcsncpy(wordCopy, L->word, 255);
+        wordCopy[255] = L'\0';
         wchar_t *words[128];
         int wCount = 0;
-        wchar_t *ctx = wordTrim;
+        wchar_t *ctx = trim_ws(wordCopy);
         wchar_t *tok = next_token(&ctx, L",");
         while (tok && wCount < 128) {
             wchar_t *wt = trim_ws(tok);
@@ -602,47 +679,289 @@ static void format_numbering_token(int index, wchar_t *out, size_t outCap) {
             }
         }
         out[outCap - 1] = L'\0';
-        free(wordRaw);
         return;
     }
 
-    free(wordRaw);
-
-    if (mode == 4) {
+    if (L->mode == 5) {
         index_to_alphabet(index * step, L"ABCDEFGHIJKLMNOPQRSTUVWXYZ", out, outCap);
         return;
     }
 
-    if (mode == 5) {
+    if (L->mode == 6) {
         index_to_alphabet(index * step, L"АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ", out, outCap);
         return;
     }
 }
 
-static void apply_numbering_to_name(const wchar_t *rawName, int seqIndex, wchar_t *out, size_t outCap) {
-    wchar_t token[256];
-    format_numbering_token(seqIndex, token, 256);
-    if (wcslen(token) == 0) {
-        wcsncpy(out, rawName, outCap - 1);
+static void get_layer_col_title(const NumLayer *L, wchar_t *out, size_t outCap) {
+    out[0] = L'\0';
+    if (!L || L->mode <= 0) return;
+    if (L->mode == 1) {
+        wchar_t tok[64];
+        format_layer_token(L, 0, tok, 64);
+        _snwprintf(out, outCap - 1, L"Число (%ls)", tok);
+    } else if (L->mode == 2) {
+        const wchar_t *w = wcslen(L->word) > 0 ? L->word : L"Етап";
+        _snwprintf(out, outCap - 1, L"Слово: %.14ls", w);
+    } else if (L->mode == 3) {
+        wchar_t tok[64];
+        format_layer_token(L, 0, tok, 64);
+        _snwprintf(out, outCap - 1, L"%.18ls", tok);
+    } else if (L->mode == 4) {
+        wcsncpy(out, L"Слова", outCap - 1);
+    } else if (L->mode == 5) {
+        wcsncpy(out, L"Літери (A)", outCap - 1);
+    } else if (L->mode == 6) {
+        wcsncpy(out, L"Літери (А)", outCap - 1);
+    }
+    out[outCap - 1] = L'\0';
+}
+
+static void sync_seg_order_with_draft(bool draftActive, int draftPos) {
+    int draftIdx = -1;
+    int folderIdx = -1;
+    for (int i = 0; i < g_segOrderCount; i++) {
+        if (g_segOrder[i] == SEG_DRAFT) draftIdx = i;
+        if (g_segOrder[i] == SEG_FOLDER) folderIdx = i;
+    }
+    if (folderIdx == -1) {
+        g_segOrder[0] = SEG_FOLDER;
+        g_segOrderCount = 1;
+        folderIdx = 0;
+        draftIdx = -1;
+    }
+
+    if (!draftActive) {
+        if (draftIdx != -1) {
+            for (int i = draftIdx; i < g_segOrderCount - 1; i++) {
+                g_segOrder[i] = g_segOrder[i + 1];
+            }
+            g_segOrderCount--;
+        }
+        return;
+    }
+
+    if (draftIdx == -1) {
+        if (g_segOrderCount >= MAX_NUM_LAYERS + 2) return;
+        int insertAt = (draftPos == 1) ? (folderIdx + 1) : folderIdx;
+        for (int i = g_segOrderCount; i > insertAt; i--) {
+            g_segOrder[i] = g_segOrder[i - 1];
+        }
+        g_segOrder[insertAt] = SEG_DRAFT;
+        g_segOrderCount++;
+    }
+}
+
+static void refresh_layers_combo(void) {
+    if (!g_cmbLayers) return;
+    SendMessageW(g_cmbLayers, CB_RESETCONTENT, 0, 0);
+    wchar_t lbl[64];
+    _snwprintf(lbl, 63, L"Шари (%d):", g_layerCount);
+    lbl[63] = L'\0';
+    SetWindowTextW(g_lblLayers, lbl);
+
+    if (g_layerCount == 0) {
+        SendMessageW(g_cmbLayers, CB_ADDSTRING, 0, (LPARAM)L"(немає доданих шарів)");
+        SendMessageW(g_cmbLayers, CB_SETCURSEL, 0, 0);
+        EnableWindow(g_cmbLayers, FALSE);
+        EnableWindow(g_btnDelLayer, FALSE);
+    } else {
+        for (int i = 0; i < g_layerCount; i++) {
+            wchar_t title[64], itemTxt[80];
+            get_layer_col_title(&g_layers[i], title, 64);
+            _snwprintf(itemTxt, 79, L"%d. %ls", i + 1, title);
+            itemTxt[79] = L'\0';
+            SendMessageW(g_cmbLayers, CB_ADDSTRING, 0, (LPARAM)itemTxt);
+        }
+        SendMessageW(g_cmbLayers, CB_SETCURSEL, g_layerCount - 1, 0);
+        EnableWindow(g_cmbLayers, TRUE);
+        EnableWindow(g_btnDelLayer, TRUE);
+    }
+}
+
+static void compose_folder_name(const wchar_t *rawFolder, int seqIndex, const NumLayer *draft,
+                                wchar_t *out, size_t outCap) {
+    if (!rawFolder || !*rawFolder) {
+        out[0] = L'\0';
+        return;
+    }
+    if (seqIndex < 0 || (g_layerCount == 0 && (!draft || draft->mode <= 0))) {
+        wcsncpy(out, rawFolder, outCap - 1);
         out[outCap - 1] = L'\0';
         return;
     }
 
-    int posIdx = (int)SendMessageW(g_cmbPos, CB_GETCURSEL, 0, 0);
-    bool isPrefix = (posIdx <= 0);
-
-    int sepIdx = (int)SendMessageW(g_cmbSep, CB_GETCURSEL, 0, 0);
-    const wchar_t *sep = L"_";
-    if (sepIdx == 1) sep = L"-";
-    else if (sepIdx == 2) sep = L" ";
-    else if (sepIdx == 3) sep = L". ";
-
-    if (isPrefix) {
-        _snwprintf(out, outCap - 1, L"%ls%ls%ls", token, sep, rawName);
+    const wchar_t *slash = wcspbrk(rawFolder, L"/\\");
+    wchar_t baseSeg[512];
+    const wchar_t *restSeg = NULL;
+    if (slash && slash > rawFolder) {
+        size_t blen = (size_t)(slash - rawFolder);
+        if (blen >= 512) blen = 511;
+        wcsncpy(baseSeg, rawFolder, blen);
+        baseSeg[blen] = L'\0';
+        restSeg = slash + 1;
     } else {
-        _snwprintf(out, outCap - 1, L"%ls%ls%ls", rawName, sep, token);
+        wcsncpy(baseSeg, rawFolder, 511);
+        baseSeg[511] = L'\0';
+    }
+
+    typedef struct {
+        wchar_t text[256];
+        const wchar_t *sep;
+        bool isFolder;
+    } SegPart;
+
+    SegPart parts[MAX_NUM_LAYERS + 2];
+    int pCount = 0;
+
+    for (int i = 0; i < g_segOrderCount && pCount < MAX_NUM_LAYERS + 2; i++) {
+        int segId = g_segOrder[i];
+        if (segId == SEG_FOLDER) {
+            wcsncpy(parts[pCount].text, baseSeg, 255);
+            parts[pCount].text[255] = L'\0';
+            parts[pCount].sep = L"";
+            parts[pCount].isFolder = true;
+            pCount++;
+        } else {
+            const NumLayer *L = find_layer_by_id(segId, draft);
+            if (L) {
+                wchar_t tok[256];
+                format_layer_token(L, seqIndex, tok, 256);
+                if (wcslen(tok) > 0) {
+                    wcsncpy(parts[pCount].text, tok, 255);
+                    parts[pCount].text[255] = L'\0';
+                    parts[pCount].sep = get_sep_str(L->sepIdx);
+                    parts[pCount].isFolder = false;
+                    pCount++;
+                }
+            }
+        }
+    }
+
+    if (pCount == 0) {
+        wcsncpy(out, rawFolder, outCap - 1);
+        out[outCap - 1] = L'\0';
+        return;
+    }
+
+    wchar_t composed[512] = L"";
+    wcsncpy(composed, parts[0].text, 511);
+    composed[511] = L'\0';
+    for (int i = 0; i < pCount - 1; i++) {
+        const wchar_t *sep = !parts[i].isFolder ? parts[i].sep : parts[i + 1].sep;
+        size_t curLen = wcslen(composed);
+        if (curLen + wcslen(sep) + wcslen(parts[i + 1].text) < 511) {
+            wcscat(composed, sep);
+            wcscat(composed, parts[i + 1].text);
+        }
+    }
+
+    if (restSeg && *restSeg) {
+        _snwprintf(out, outCap - 1, L"%ls/%ls", composed, restSeg);
+    } else {
+        wcsncpy(out, composed, outCap - 1);
     }
     out[outCap - 1] = L'\0';
+}
+
+static int get_folder_col_index(void) {
+    for (int i = 0; i < g_segOrderCount; i++) {
+        if (g_segOrder[i] == SEG_FOLDER) return i + 1;
+    }
+    return 1;
+}
+
+static int get_path_col_index(void) {
+    return g_segOrderCount + 1;
+}
+
+static void update_listview_column_widths(int listW) {
+    if (!g_listPreview || listW <= 80) return;
+    int totalCols = g_segOrderCount + 2;
+    int col0 = sc(38);
+    int tokCols = g_segOrderCount - 1;
+    int tokW = (tokCols > 2) ? sc(86) : sc(98);
+    int folderW = (listW > sc(560)) ? sc(185) : sc(145);
+    int used = col0 + tokCols * tokW + folderW + sc(22);
+    int pathW = listW - used;
+    if (pathW < sc(160)) {
+        int deficit = sc(160) - pathW;
+        folderW = folderW - deficit / 2;
+        if (folderW < sc(115)) folderW = sc(115);
+        pathW = listW - (col0 + tokCols * tokW + folderW + sc(22));
+        if (pathW < sc(120)) pathW = sc(120);
+    }
+
+    ListView_SetColumnWidth(g_listPreview, 0, col0);
+    for (int i = 0; i < g_segOrderCount; i++) {
+        ListView_SetColumnWidth(g_listPreview, i + 1, (g_segOrder[i] == SEG_FOLDER) ? folderW : tokW);
+    }
+    ListView_SetColumnWidth(g_listPreview, totalCols - 1, pathW);
+}
+
+static void ensure_listview_columns(const NumLayer *draft) {
+    if (!g_listPreview) return;
+
+    bool changed = (g_lastColOrderCount != g_segOrderCount);
+    if (!changed) {
+        for (int i = 0; i < g_segOrderCount; i++) {
+            if (g_lastColOrder[i] != g_segOrder[i]) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    // Also refresh token column header labels when draft/layer parameters change
+    HWND hdr = ListView_GetHeader(g_listPreview);
+    if (!changed && hdr) {
+        for (int i = 0; i < g_segOrderCount; i++) {
+            if (g_segOrder[i] != SEG_FOLDER) {
+                const NumLayer *L = find_layer_by_id(g_segOrder[i], draft);
+                wchar_t title[64] = L"";
+                get_layer_col_title(L, title, 64);
+                LVCOLUMNW lvc = {0};
+                lvc.mask = LVCF_TEXT;
+                lvc.pszText = title;
+                ListView_SetColumn(g_listPreview, i + 1, &lvc);
+            }
+        }
+        return;
+    }
+
+    int oldCount = Header_GetItemCount(hdr);
+    for (int c = oldCount - 1; c >= 0; c--) {
+        ListView_DeleteColumn(g_listPreview, c);
+    }
+
+    LVCOLUMNW col = {0};
+    col.mask = LVCF_TEXT | LVCF_WIDTH;
+    col.pszText = L"#";
+    col.cx = sc(38);
+    ListView_InsertColumn(g_listPreview, 0, &col);
+
+    for (int i = 0; i < g_segOrderCount; i++) {
+        wchar_t title[64] = L"Назва папки";
+        if (g_segOrder[i] != SEG_FOLDER) {
+            const NumLayer *L = find_layer_by_id(g_segOrder[i], draft);
+            get_layer_col_title(L, title, 64);
+        }
+        col.pszText = title;
+        col.cx = (g_segOrder[i] == SEG_FOLDER) ? sc(185) : sc(98);
+        ListView_InsertColumn(g_listPreview, i + 1, &col);
+    }
+
+    col.pszText = L"Повний шлях на диску";
+    col.cx = sc(280);
+    ListView_InsertColumn(g_listPreview, g_segOrderCount + 1, &col);
+
+    g_lastColOrderCount = g_segOrderCount;
+    for (int i = 0; i < g_segOrderCount; i++) {
+        g_lastColOrder[i] = g_segOrder[i];
+    }
+
+    RECT rList;
+    GetClientRect(g_listPreview, &rList);
+    update_listview_column_widths(rList.right - rList.left + sc(22));
 }
 
 static void update_target_path_label(void) {
@@ -652,10 +971,13 @@ static void update_target_path_label(void) {
     _snwprintf(label, 599, L"Цільовий шлях: %ls%ls", base, base[wcslen(base) - 1] == L'\\' ? L"" : L"\\");
     SetWindowTextW(g_lblTargetPath, label);
 
-    wchar_t ex1[128], ex2[128], hint[300];
-    apply_numbering_to_name(L"Папка", 0, ex1, 128);
-    apply_numbering_to_name(L"Папка", 1, ex2, 128);
-    _snwprintf(hint, 299, L"Приклад: %ls  ·  %ls", ex1, ex2);
+    NumLayer draft;
+    read_draft_layer(&draft);
+    wchar_t ex1[256], ex2[256], hint[540];
+    compose_folder_name(L"Папка", 0, &draft, ex1, 256);
+    compose_folder_name(L"Папка", 1, &draft, ex2, 256);
+    _snwprintf(hint, 539, L"Приклад: %ls  ·  %ls", ex1, ex2);
+    hint[539] = L'\0';
     SetWindowTextW(g_lblNumPreview, hint);
 }
 
@@ -697,13 +1019,14 @@ static void refresh_listview_paths_only(void) {
     wchar_t base[512];
     get_base_path(base, 512);
     size_t baseLen = wcslen(base);
+    int pathCol = get_path_col_index();
 
     SendMessageW(g_listPreview, WM_SETREDRAW, FALSE, 0);
     for (int i = 0; i < g_rowCount; i++) {
         wchar_t rel[512], full[1024];
         sanitize_relative_path(g_rows[i].finalName, rel, 512);
         join_base_and_rel(base, baseLen, rel, full, 1024);
-        ListView_SetItemText(g_listPreview, i, 2, full);
+        ListView_SetItemText(g_listPreview, i, pathCol, full);
     }
     SendMessageW(g_listPreview, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(g_listPreview, NULL, FALSE);
@@ -712,6 +1035,10 @@ static void refresh_listview_paths_only(void) {
 static void rebuild_preview(void) {
     g_suppressEvents = true;
     free_rows();
+
+    NumLayer draft;
+    read_draft_layer(&draft);
+    sync_seg_order_with_draft(draft.mode > 0, draft.pos);
 
     wchar_t *rawAll = get_window_text_alloc(g_editInput);
     wchar_t *trimmed = trim_ws(rawAll);
@@ -736,11 +1063,11 @@ static void rebuild_preview(void) {
             if (*t) {
                 bool isRemoved = (parsedIdx < g_removedParsedCap) ? g_removedParsed[parsedIdx] : false;
                 if (!isRemoved) {
-                    wchar_t autoName[512];
-                    apply_numbering_to_name(t, visibleSeq, autoName, 512);
                     const wchar_t *overrideVal = (parsedIdx < g_manualOverrideCount) ? g_manualOverrides[parsedIdx] : NULL;
-                    const wchar_t *finalName = overrideVal ? overrideVal : autoName;
-                    add_row(t, finalName, parsedIdx, overrideVal != NULL, false);
+                    const wchar_t *folderName = overrideVal ? overrideVal : t;
+                    wchar_t finalName[512];
+                    compose_folder_name(folderName, visibleSeq, &draft, finalName, 512);
+                    add_row(t, folderName, finalName, parsedIdx, visibleSeq, overrideVal != NULL, false);
                     visibleSeq++;
                 }
                 parsedIdx++;
@@ -751,10 +1078,11 @@ static void rebuild_preview(void) {
     free(rawAll);
 
     for (int i = 0; i < g_extraCount; i++) {
-        add_row(g_extraNames[i], g_extraNames[i], i, true, true);
+        add_row(g_extraNames[i], g_extraNames[i], g_extraNames[i], i, -1, true, true);
     }
 
     SendMessageW(g_listPreview, WM_SETREDRAW, FALSE, 0);
+    ensure_listview_columns(&draft);
     ListView_DeleteAllItems(g_listPreview);
     if (g_rowCount > 0) {
         ListView_SetItemCount(g_listPreview, g_rowCount);
@@ -763,6 +1091,7 @@ static void rebuild_preview(void) {
     wchar_t base[512];
     get_base_path(base, 512);
     size_t baseLen = wcslen(base);
+    int pathCol = get_path_col_index();
 
     for (int i = 0; i < g_rowCount; i++) {
         wchar_t numCol[16];
@@ -776,12 +1105,26 @@ static void rebuild_preview(void) {
         item.pszText = numCol;
         ListView_InsertItem(g_listPreview, &item);
 
-        ListView_SetItemText(g_listPreview, i, 1, g_rows[i].finalName);
+        for (int s = 0; s < g_segOrderCount; s++) {
+            int segId = g_segOrder[s];
+            if (segId == SEG_FOLDER) {
+                ListView_SetItemText(g_listPreview, i, s + 1, g_rows[i].folderName);
+            } else if (g_rows[i].seqIndex >= 0) {
+                const NumLayer *L = find_layer_by_id(segId, &draft);
+                wchar_t tokBuf[256] = L"—";
+                if (L) {
+                    format_layer_token(L, g_rows[i].seqIndex, tokBuf, 256);
+                }
+                ListView_SetItemText(g_listPreview, i, s + 1, tokBuf);
+            } else {
+                ListView_SetItemText(g_listPreview, i, s + 1, L"—");
+            }
+        }
 
         wchar_t rel[512], full[1024];
         sanitize_relative_path(g_rows[i].finalName, rel, 512);
         join_base_and_rel(base, baseLen, rel, full, 1024);
-        ListView_SetItemText(g_listPreview, i, 2, full);
+        ListView_SetItemText(g_listPreview, i, pathCol, full);
     }
 
     SendMessageW(g_listPreview, WM_SETREDRAW, TRUE, 0);
@@ -790,7 +1133,7 @@ static void rebuild_preview(void) {
     if (g_selectedRow >= g_rowCount) g_selectedRow = g_rowCount - 1;
     if (g_selectedRow >= 0 && g_selectedRow < g_rowCount) {
         ListView_SetItemState(g_listPreview, g_selectedRow, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        SetWindowTextW(g_editRowName, g_rows[g_selectedRow].finalName);
+        SetWindowTextW(g_editRowName, g_rows[g_selectedRow].folderName);
         EnableWindow(g_editRowName, TRUE);
         EnableWindow(g_btnDelRow, TRUE);
     } else {
@@ -962,17 +1305,24 @@ static void apply_edited_row_name(int rowIdx, const wchar_t *newName) {
         set_manual_override(g_rows[rowIdx].parsedIdx, newName);
     }
 
+    free(g_rows[rowIdx].folderName);
+    g_rows[rowIdx].folderName = wdup(newName);
+
+    NumLayer draft;
+    read_draft_layer(&draft);
+    wchar_t composed[512];
+    compose_folder_name(newName, g_rows[rowIdx].seqIndex, &draft, composed, 512);
     free(g_rows[rowIdx].finalName);
-    g_rows[rowIdx].finalName = wdup(newName);
+    g_rows[rowIdx].finalName = wdup(composed);
     g_rows[rowIdx].isEdited = true;
 
-    ListView_SetItemText(g_listPreview, rowIdx, 1, g_rows[rowIdx].finalName);
+    ListView_SetItemText(g_listPreview, rowIdx, get_folder_col_index(), g_rows[rowIdx].folderName);
 
     wchar_t base[512], rel[512], full[1024];
     get_base_path(base, 512);
     sanitize_relative_path(g_rows[rowIdx].finalName, rel, 512);
     join_base_and_rel(base, wcslen(base), rel, full, 1024);
-    ListView_SetItemText(g_listPreview, rowIdx, 2, full);
+    ListView_SetItemText(g_listPreview, rowIdx, get_path_col_index(), full);
 }
 
 static void delete_selected_row(void) {
@@ -1031,7 +1381,7 @@ static void layout_controls(int W, int H) {
     MoveWindow(g_btnSampleComma, lx + delimW + sc(6) + listW + sc(6), row1Y, commaW, sc(25), TRUE);
     MoveWindow(g_btnClear, lx + lw - clearW, row1Y, clearW, sc(25), TRUE);
 
-    int numSectionH = sc(258);
+    int numSectionH = sc(292);
     int inputY = contentY + sc(70);
     int inputH = contentH - sc(70) - numSectionH - sc(14);
     if (inputH < sc(90)) inputH = sc(90);
@@ -1042,27 +1392,37 @@ static void layout_controls(int W, int H) {
     MoveWindow(g_lblNumPreview, lx, ny + sc(22), lw, sc(18), TRUE);
 
     MoveWindow(g_lblNumMode, lx, ny + sc(44), lw, sc(16), TRUE);
-    MoveWindow(g_cmbNumMode, lx, ny + sc(62), lw, sc(220), TRUE);
+    int addLayerW = sc(28);
+    MoveWindow(g_cmbNumMode, lx, ny + sc(62), lw - addLayerW - sc(6), sc(220), TRUE);
+    MoveWindow(g_btnAddLayer, lx + lw - addLayerW, ny + sc(61), addLayerW, sc(25), TRUE);
+
+    int lblLayW = sc(74);
+    int delLayW = sc(76);
+    int cmbLayW = lw - lblLayW - delLayW - sc(12);
+    if (cmbLayW < 80) cmbLayW = 80;
+    MoveWindow(g_lblLayers, lx, ny + sc(96), lblLayW, sc(18), TRUE);
+    MoveWindow(g_cmbLayers, lx + lblLayW + sc(4), ny + sc(92), cmbLayW, sc(200), TRUE);
+    MoveWindow(g_btnDelLayer, lx + lw - delLayW, ny + sc(92), delLayW, sc(24), TRUE);
 
     int thirdW = (lw - sc(16)) / 3;
-    MoveWindow(g_lblStart, lx, ny + sc(94), thirdW, sc(16), TRUE);
-    MoveWindow(g_editStart, lx, ny + sc(112), thirdW, sc(24), TRUE);
+    MoveWindow(g_lblStart, lx, ny + sc(124), thirdW, sc(16), TRUE);
+    MoveWindow(g_editStart, lx, ny + sc(142), thirdW, sc(24), TRUE);
 
-    MoveWindow(g_lblStep, lx + thirdW + sc(8), ny + sc(94), thirdW, sc(16), TRUE);
-    MoveWindow(g_editStep, lx + thirdW + sc(8), ny + sc(112), thirdW, sc(24), TRUE);
+    MoveWindow(g_lblStep, lx + thirdW + sc(8), ny + sc(124), thirdW, sc(16), TRUE);
+    MoveWindow(g_editStep, lx + thirdW + sc(8), ny + sc(142), thirdW, sc(24), TRUE);
 
-    MoveWindow(g_lblDigits, lx + (thirdW + sc(8)) * 2, ny + sc(94), thirdW, sc(16), TRUE);
-    MoveWindow(g_cmbDigits, lx + (thirdW + sc(8)) * 2, ny + sc(112), thirdW, sc(200), TRUE);
+    MoveWindow(g_lblDigits, lx + (thirdW + sc(8)) * 2, ny + sc(124), thirdW, sc(16), TRUE);
+    MoveWindow(g_cmbDigits, lx + (thirdW + sc(8)) * 2, ny + sc(142), thirdW, sc(200), TRUE);
 
-    MoveWindow(g_lblWord, lx, ny + sc(144), lw, sc(16), TRUE);
-    MoveWindow(g_editWord, lx, ny + sc(162), lw, sc(24), TRUE);
+    MoveWindow(g_lblWord, lx, ny + sc(174), lw, sc(16), TRUE);
+    MoveWindow(g_editWord, lx, ny + sc(192), lw, sc(24), TRUE);
 
     int halfW = (lw - sc(10)) / 2;
-    MoveWindow(g_lblPos, lx, ny + sc(194), halfW, sc(16), TRUE);
-    MoveWindow(g_cmbPos, lx, ny + sc(212), halfW, sc(200), TRUE);
+    MoveWindow(g_lblPos, lx, ny + sc(224), halfW, sc(16), TRUE);
+    MoveWindow(g_cmbPos, lx, ny + sc(242), halfW, sc(200), TRUE);
 
-    MoveWindow(g_lblSep, lx + halfW + sc(10), ny + sc(194), halfW, sc(16), TRUE);
-    MoveWindow(g_cmbSep, lx + halfW + sc(10), ny + sc(212), halfW, sc(200), TRUE);
+    MoveWindow(g_lblSep, lx + halfW + sc(10), ny + sc(224), halfW, sc(16), TRUE);
+    MoveWindow(g_cmbSep, lx + halfW + sc(10), ny + sc(242), halfW, sc(200), TRUE);
 
     // Right Panel Controls
     int rx = rightX + pad;
@@ -1095,12 +1455,7 @@ static void layout_controls(int W, int H) {
     if (listH < sc(110)) listH = sc(110);
 
     MoveWindow(g_listPreview, rx, listY, rw, listH, TRUE);
-
-    int col0 = sc(42);
-    int nameColW = rw > sc(520) ? sc(220) : sc(160);
-    ListView_SetColumnWidth(g_listPreview, 0, col0);
-    ListView_SetColumnWidth(g_listPreview, 1, nameColW);
-    ListView_SetColumnWidth(g_listPreview, 2, rw - col0 - nameColW - sc(22));
+    update_listview_column_widths(rw);
 
     int editBarY = listY + listH + sc(8);
     int lblEditW = sc(155);
@@ -1204,7 +1559,8 @@ static void apply_fonts_to_all(void) {
     HWND uiCtls[] = {
         g_btnSettings,
         g_cmbDelim, g_btnSampleList, g_btnSampleComma, g_btnClear,
-        g_lblNumMode, g_cmbNumMode, g_lblStart, g_lblStep, g_lblDigits,
+        g_lblNumMode, g_cmbNumMode, g_btnAddLayer, g_lblLayers, g_cmbLayers, g_btnDelLayer,
+        g_lblStart, g_lblStep, g_lblDigits,
         g_lblWord, g_editWord, g_lblPos, g_cmbPos, g_lblSep,
         g_lblDrive, g_lblSubPath, g_btnBrowse, g_btnAddRow, g_btnDelRow,
         g_btnResetEdits, g_lblEditSel, g_lblStatus, g_btnOpenDir
@@ -2992,6 +3348,30 @@ static HWND make_button(HWND parent, const wchar_t *text, int id) {
     return h;
 }
 
+static LRESULT CALLBACK ListPreviewSubProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NOTIFY) {
+        LPNMHDR nm = (LPNMHDR)lParam;
+        HWND hdr = ListView_GetHeader(hwnd);
+        if (hdr && nm->hwndFrom == hdr) {
+            int totalCols = g_segOrderCount + 2;
+            if (nm->code == (UINT)HDN_BEGINDRAG) {
+                NMHEADERW *ph = (NMHEADERW *)lParam;
+                if (g_segOrderCount <= 1 || ph->iItem <= 0 || ph->iItem >= totalCols - 1) {
+                    return TRUE;
+                }
+            } else if (nm->code == (UINT)HDN_ENDDRAG) {
+                NMHEADERW *ph = (NMHEADERW *)lParam;
+                if (ph->pitem && (ph->pitem->mask & HDI_ORDER) && ph->pitem->iOrder >= 0) {
+                    if (ph->pitem->iOrder == 0) ph->pitem->iOrder = 1;
+                    if (ph->pitem->iOrder >= totalCols - 1) ph->pitem->iOrder = totalCols - 2;
+                    PostMessageW(g_hwndMain, WM_APP_COL_REORDER, 0, 0);
+                }
+            }
+        }
+    }
+    return CallWindowProcW(g_origListProc, hwnd, msg, wParam, lParam);
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE: {
@@ -3030,14 +3410,23 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             g_lblNumMode = make_label(hwnd, L"Тип нумерації:", g_fontUi);
             g_cmbNumMode = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
-                0, 0, 300, 220, hwnd, (HMENU)IDC_CMB_NUM_MODE, hInst, NULL);
+                0, 0, 260, 240, hwnd, (HMENU)IDC_CMB_NUM_MODE, hInst, NULL);
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Без нумерації");
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Число з кроком (01, 02, 03...)");
+            SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Слово (текст без числа)");
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Слово + число з кроком (Етап 01...)");
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Перелік слів через кому з кроком");
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Латинські літери (A, B, C...) з кроком");
             SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Українські літери (А, Б, В...) з кроком");
             SendMessageW(g_cmbNumMode, CB_SETCURSEL, 0, 0);
+
+            g_btnAddLayer = make_button(hwnd, L"+", IDC_BTN_ADD_LAYER);
+
+            g_lblLayers = make_label(hwnd, L"Шари (0):", g_fontUi);
+            g_cmbLayers = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
+                0, 0, 160, 200, hwnd, (HMENU)IDC_CMB_LAYERS, hInst, NULL);
+            g_btnDelLayer = make_button(hwnd, L"Прибрати", IDC_BTN_DEL_LAYER);
+            refresh_layers_combo();
 
             g_lblStart = make_label(hwnd, L"Початок:", g_fontUi);
             g_editStart = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"1",
@@ -3089,7 +3478,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_btnBrowse = make_button(hwnd, L"Огляд...", IDC_BTN_BROWSE);
             g_lblTargetPath = make_label(hwnd, L"Цільовий шлях:", g_fontMono);
 
-            g_lblPreviewHdr = make_label(hwnd, L"Попередній перегляд (клікніть для редагування назви)", g_fontBold);
+            g_lblPreviewHdr = make_label(hwnd, L"Перегляд (перетягуйте стовпці мишкою)", g_fontBold);
             g_btnAddRow = make_button(hwnd, L"+ Додати", IDC_BTN_ADD_ROW);
             g_btnDelRow = make_button(hwnd, L"Видалити", IDC_BTN_DEL_ROW);
             g_btnResetEdits = make_button(hwnd, L"Скинути", IDC_BTN_RESET_EDITS);
@@ -3097,19 +3486,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_listPreview = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, NULL,
                 WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_EDITLABELS | WS_TABSTOP,
                 0, 0, 500, 300, hwnd, (HMENU)IDC_LIST_PREVIEW, hInst, NULL);
-            ListView_SetExtendedListViewStyle(g_listPreview, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
-
-            LVCOLUMNW col = {0};
-            col.mask = LVCF_TEXT | LVCF_WIDTH;
-            col.pszText = L"#";
-            col.cx = 42;
-            ListView_InsertColumn(g_listPreview, 0, &col);
-            col.pszText = L"Назва папки";
-            col.cx = 210;
-            ListView_InsertColumn(g_listPreview, 1, &col);
-            col.pszText = L"Повний шлях на диску";
-            col.cx = 360;
-            ListView_InsertColumn(g_listPreview, 2, &col);
+            ListView_SetExtendedListViewStyle(g_listPreview,
+                LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP);
+            g_origListProc = (WNDPROC)SetWindowLongPtrW(g_listPreview, GWLP_WNDPROC, (LONG_PTR)ListPreviewSubProc);
 
             g_lblEditSel = make_label(hwnd, L"Редагувати вибрану:", g_fontUi);
             g_editRowName = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
@@ -3296,7 +3675,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             HWND ctl = (HWND)lParam;
             SetBkMode(hdc, TRANSPARENT);
             bool isLeft = (ctl == g_lblLeftHdr || ctl == g_lblNumHdr || ctl == g_lblNumPreview ||
-                           ctl == g_lblNumMode || ctl == g_lblStart || ctl == g_lblStep ||
+                           ctl == g_lblNumMode || ctl == g_lblLayers || ctl == g_lblStart || ctl == g_lblStep ||
                            ctl == g_lblDigits || ctl == g_lblWord || ctl == g_lblPos || ctl == g_lblSep);
             HBRUSH panelBr = isLeft ? g_brLeftPanel : g_brRightPanel;
 
@@ -3324,6 +3703,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return (LRESULT)g_brWell;
         }
 
+        case WM_APP_COL_REORDER: {
+            if (!g_listPreview || g_segOrderCount <= 1) return 0;
+            int totalCols = g_segOrderCount + 2;
+            int orderArr[MAX_NUM_LAYERS + 4];
+            if (totalCols <= MAX_NUM_LAYERS + 4 &&
+                ListView_GetColumnOrderArray(g_listPreview, totalCols, orderArr)) {
+                int newOrder[MAX_NUM_LAYERS + 2];
+                int nCount = 0;
+                for (int v = 0; v < totalCols; v++) {
+                    int subIdx = orderArr[v];
+                    if (subIdx >= 1 && subIdx <= g_segOrderCount && nCount < g_segOrderCount) {
+                        newOrder[nCount++] = g_segOrder[subIdx - 1];
+                    }
+                }
+                if (nCount == g_segOrderCount) {
+                    for (int i = 0; i < nCount; i++) g_segOrder[i] = newOrder[i];
+                    g_lastColOrderCount = -1;
+                    rebuild_preview();
+                }
+            }
+            return 0;
+        }
+
         case WM_NOTIFY: {
             LPNMHDR nm = (LPNMHDR)lParam;
             if (nm->idFrom == IDC_LIST_PREVIEW) {
@@ -3332,7 +3734,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     if ((pnmv->uNewState & LVIS_SELECTED) && pnmv->iItem >= 0 && pnmv->iItem < g_rowCount) {
                         g_selectedRow = pnmv->iItem;
                         g_suppressEvents = true;
-                        SetWindowTextW(g_editRowName, g_rows[g_selectedRow].finalName);
+                        SetWindowTextW(g_editRowName, g_rows[g_selectedRow].folderName);
                         EnableWindow(g_editRowName, TRUE);
                         EnableWindow(g_btnDelRow, TRUE);
                         g_suppressEvents = false;
@@ -3349,7 +3751,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     if (di->item.pszText && wcslen(trim_ws(di->item.pszText)) > 0) {
                         apply_edited_row_name(di->item.iItem, trim_ws(di->item.pszText));
                         g_suppressEvents = true;
-                        SetWindowTextW(g_editRowName, g_rows[di->item.iItem].finalName);
+                        SetWindowTextW(g_editRowName, g_rows[di->item.iItem].folderName);
                         g_suppressEvents = false;
                         return TRUE;
                     }
@@ -3374,18 +3776,84 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (id == IDC_CMB_NUM_MODE) {
                     int m = (int)SendMessageW(g_cmbNumMode, CB_GETCURSEL, 0, 0);
                     wchar_t *curr = get_window_text_alloc(g_editWord);
-                    if (m == 3 && wcschr(curr, L',') == NULL) {
+                    if (m == 4 && wcschr(curr, L',') == NULL) {
                         g_suppressEvents = true;
                         SetWindowTextW(g_editWord, L"Січень, Лютий, Березень, Квітень, Травень, Червень");
                         g_suppressEvents = false;
-                    } else if (m == 2 && wcschr(curr, L',') != NULL) {
+                    } else if ((m == 2 || m == 3) && wcschr(curr, L',') != NULL) {
                         g_suppressEvents = true;
                         SetWindowTextW(g_editWord, L"Етап");
                         g_suppressEvents = false;
                     }
                     free(curr);
+                } else if (id == IDC_CMB_POS) {
+                    int p = (int)SendMessageW(g_cmbPos, CB_GETCURSEL, 0, 0);
+                    int draftIdx = -1, folderIdx = -1;
+                    for (int i = 0; i < g_segOrderCount; i++) {
+                        if (g_segOrder[i] == SEG_DRAFT) draftIdx = i;
+                        if (g_segOrder[i] == SEG_FOLDER) folderIdx = i;
+                    }
+                    if (draftIdx != -1 && folderIdx != -1) {
+                        for (int i = draftIdx; i < g_segOrderCount - 1; i++) g_segOrder[i] = g_segOrder[i + 1];
+                        g_segOrderCount--;
+                        sync_seg_order_with_draft(true, p == 1 ? 1 : 0);
+                    }
                 }
                 rebuild_preview();
+            } else if (id == IDC_BTN_ADD_LAYER) {
+                int m = (int)SendMessageW(g_cmbNumMode, CB_GETCURSEL, 0, 0);
+                if (m <= 0) {
+                    bool hasNum = false;
+                    for (int i = 0; i < g_layerCount; i++) {
+                        if (g_layers[i].mode == 1) { hasNum = true; break; }
+                    }
+                    SendMessageW(g_cmbNumMode, CB_SETCURSEL, hasNum ? 2 : 1, 0);
+                    rebuild_preview();
+                } else if (g_layerCount < MAX_NUM_LAYERS) {
+                    NumLayer L;
+                    read_draft_layer(&L);
+                    L.id = g_nextLayerId++;
+                    g_layers[g_layerCount++] = L;
+
+                    bool replaced = false;
+                    for (int i = 0; i < g_segOrderCount; i++) {
+                        if (g_segOrder[i] == SEG_DRAFT) {
+                            g_segOrder[i] = L.id;
+                            replaced = true;
+                            break;
+                        }
+                    }
+                    if (!replaced && g_segOrderCount < MAX_NUM_LAYERS + 2) {
+                        int folderIdx = 0;
+                        for (int i = 0; i < g_segOrderCount; i++) {
+                            if (g_segOrder[i] == SEG_FOLDER) { folderIdx = i; break; }
+                        }
+                        for (int i = g_segOrderCount; i > folderIdx; i--) g_segOrder[i] = g_segOrder[i - 1];
+                        g_segOrder[folderIdx] = L.id;
+                        g_segOrderCount++;
+                    }
+                    g_suppressEvents = true;
+                    SendMessageW(g_cmbNumMode, CB_SETCURSEL, 0, 0);
+                    g_suppressEvents = false;
+                    refresh_layers_combo();
+                    rebuild_preview();
+                }
+            } else if (id == IDC_BTN_DEL_LAYER) {
+                int sel = (int)SendMessageW(g_cmbLayers, CB_GETCURSEL, 0, 0);
+                if (sel >= 0 && sel < g_layerCount) {
+                    int remId = g_layers[sel].id;
+                    for (int i = sel; i < g_layerCount - 1; i++) g_layers[i] = g_layers[i + 1];
+                    g_layerCount--;
+                    for (int i = 0; i < g_segOrderCount; i++) {
+                        if (g_segOrder[i] == remId) {
+                            for (int j = i; j < g_segOrderCount - 1; j++) g_segOrder[j] = g_segOrder[j + 1];
+                            g_segOrderCount--;
+                            break;
+                        }
+                    }
+                    refresh_layers_combo();
+                    rebuild_preview();
+                }
             } else if ((id == IDC_EDIT_START || id == IDC_EDIT_STEP || id == IDC_EDIT_WORD) && code == EN_CHANGE) {
                 rebuild_preview();
             } else if (id == IDC_CMB_DRIVE && code == CBN_SELCHANGE) {

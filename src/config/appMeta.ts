@@ -1,5 +1,5 @@
-export const APP_VERSION = '1.0.11';
-export const APP_LAST_UPDATED = '05.12.2026, 22:47';
+export const APP_VERSION = '1.0.12';
+export const APP_LAST_UPDATED = '06.12.2026, 00:19';
 export const APP_DEVELOPER = 'Developed by Artem Leonidovych';
 export const OFFICIAL_GITHUB_REPO = 'ArtemLeonidovych/FolderCreator';
 export const OFFICIAL_GITHUB_REPOS = [

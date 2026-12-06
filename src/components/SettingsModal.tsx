@@ -63,7 +63,7 @@ export function SettingsModal({
   initialReleaseInfo = null,
   onClose,
 }: SettingsModalProps) {
-  const [interfaceOpen, setInterfaceOpen] = useState(true);
+  const [interfaceOpen, setInterfaceOpen] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
 
   const [checking, setChecking] = useState(false);
@@ -72,6 +72,13 @@ export function SettingsModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
   const manualCheckedRef = useRef(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setInterfaceOpen(false);
+      setUpdateOpen(false);
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     if (initialReleaseInfo && !manualCheckedRef.current) {

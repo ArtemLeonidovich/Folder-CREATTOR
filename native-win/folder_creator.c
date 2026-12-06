@@ -19,8 +19,8 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION             L"1.0.11"
-#define APP_LAST_UPDATED        L"05.12.2026, 22:47"
+#define APP_VERSION             L"1.0.12"
+#define APP_LAST_UPDATED        L"06.12.2026, 00:19"
 #define APP_DEVELOPER           L"Developed by Artem Leonidovych"
 #define OFFICIAL_GH_REPO        L"ArtemLeonidovych/FolderCreator"
 #define SHARED_APP_HOST         L"ais-pre-jffvusxiawrt6tpswe5lg4-683879644881.europe-west1.run.app"
@@ -2329,9 +2329,9 @@ static void draw_alpha_bitmap(HDC hdc, HBITMAP hBmp, int dstX, int dstY, int dst
 #define IFACE_MAX_H 392
 #define UPD_MAX_H 170
 
-static bool s_ifaceOpen = true;
+static bool s_ifaceOpen = false;
 static bool s_updOpen = false;
-static int s_ifaceH = IFACE_MAX_H;
+static int s_ifaceH = 0;
 static int s_updH = 0;
 static RECT s_aboutCardRc = {0, 0, 0, 0};
 
@@ -2441,9 +2441,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             enable_dark_titlebar(hwnd, g_themeMode == 0 ? TRUE : FALSE);
             HINSTANCE hInst = GetModuleHandle(NULL);
 
-            s_ifaceOpen = true;
+            s_ifaceOpen = false;
             s_updOpen = false;
-            s_ifaceH = IFACE_MAX_H;
+            s_ifaceH = 0;
             s_updH = 0;
 
             s_sc.btnAccIface = CreateWindowExW(0, L"BUTTON", L"Інтерфейс",

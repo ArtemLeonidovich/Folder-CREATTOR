@@ -1,9 +1,9 @@
 {
-  "version": "1.0.11",
-  "tag": "v1.0.11",
-  "name": "FolderCreator Portable v1.0.11",
-  "publishedAt": "05.12.2026, 22:47",
-  "notes": "Оновлено написання назви у головному вікні: «FolderCreator» та «ПапкоСтворювач».",
+  "version": "1.0.12",
+  "tag": "v1.0.12",
+  "name": "FolderCreator Portable v1.0.12",
+  "publishedAt": "06.12.2026, 00:19",
+  "notes": "Вкладка «Інтерфейс» у налаштуваннях тепер згорнута за замовчуванням.",
   "url": "/FolderCreator.exe",
   "zipAvailable": true
 }

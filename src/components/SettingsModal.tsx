@@ -39,15 +39,15 @@ interface SettingsModalProps {
 
 const SCALE_PRESETS = [85, 90, 100, 110, 125, 140];
 
-const COLOR_FIELDS: { key: keyof PanelColors; label: string }[] = [
-  { key: 'shell', label: 'Верхня та нижня шапки' },
-  { key: 'canvas', label: 'Основний фон вікна' },
-  { key: 'leftPanel', label: 'Ліва панель (список і нумерація)' },
-  { key: 'rightPanel', label: 'Права панель (диск і перегляд)' },
-  { key: 'well', label: 'Поля вводу та таблиця' },
-  { key: 'border', label: 'Рамки та розділювачі' },
-  { key: 'accent', label: 'Акцентний колір' },
-  { key: 'createBtn', label: 'Кнопка «Створити»' },
+const COLOR_FIELDS: { key: keyof PanelColors; labelUk: string; labelEn: string }[] = [
+  { key: 'shell', labelUk: 'Верхня та нижня шапки', labelEn: 'Top & bottom headers' },
+  { key: 'canvas', labelUk: 'Основний фон вікна', labelEn: 'Main window background' },
+  { key: 'leftPanel', labelUk: 'Ліва панель (список і нумерація)', labelEn: 'Left panel (list & numbering)' },
+  { key: 'rightPanel', labelUk: 'Права панель (диск і перегляд)', labelEn: 'Right panel (drive & preview)' },
+  { key: 'well', labelUk: 'Поля вводу та таблиця', labelEn: 'Input wells & table' },
+  { key: 'border', labelUk: 'Рамки та розділювачі', labelEn: 'Borders & dividers' },
+  { key: 'accent', labelUk: 'Акцентний колір', labelEn: 'Accent color' },
+  { key: 'createBtn', labelUk: 'Кнопка «Створити»', labelEn: '"Create" button' },
 ];
 
 function ThemeIcon({ mode }: { mode: AppThemeMode }) {
@@ -87,6 +87,7 @@ export function SettingsModal({
   }, [initialReleaseInfo]);
 
   if (!isOpen) return null;
+  const isEn = settings.language === 'en';
 
   const updateColor = (key: keyof PanelColors, value: string) => {
     onChangeSettings({
@@ -115,7 +116,10 @@ export function SettingsModal({
       setReleaseInfo(res.releaseInfo);
     } else {
       setReleaseInfo(null);
-      setErrorMsg(res.errorMsg || 'Не вдалося перевірити оновлення.');
+      setErrorMsg(
+        res.errorMsg ||
+          (isEn ? 'Failed to check for updates.' : 'Не вдалося перевірити оновлення.')
+      );
     }
     setChecking(false);
   };
@@ -139,7 +143,10 @@ export function SettingsModal({
           info = res.releaseInfo;
           setReleaseInfo(info);
         } else {
-          setErrorMsg(res.errorMsg || 'Не вдалося перевірити оновлення.');
+          setErrorMsg(
+            res.errorMsg ||
+              (isEn ? 'Failed to check for updates.' : 'Не вдалося перевірити оновлення.')
+          );
           return;
         }
       }
@@ -187,14 +194,14 @@ export function SettingsModal({
           <div className="flex items-center gap-2.5">
             <SlidersHorizontal className="w-4 h-4 text-[var(--fc-accent)]" aria-hidden="true" />
             <h2 id="settings-modal-title" className="font-display text-base font-semibold text-[var(--fc-text)]">
-              Налаштування програми
+              {isEn ? 'Application Settings' : 'Налаштування програми'}
             </h2>
             <span className="font-mono text-xs text-[var(--fc-accent)]">v{APP_VERSION}</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Закрити налаштування"
+            aria-label={isEn ? 'Close settings' : 'Закрити налаштування'}
             className="p-1.5 rounded text-[var(--fc-subtle)] hover:text-[var(--fc-text)] hover:bg-[var(--fc-surface)] transition-colors"
           >
             <X className="w-4 h-4" aria-hidden="true" />
@@ -203,7 +210,7 @@ export function SettingsModal({
 
         {/* Body */}
         <div className="p-5 space-y-3.5 max-h-[80vh] overflow-y-auto">
-          {/* Smooth Collapsible Section 1: Інтерфейс */}
+          {/* Smooth Collapsible Section 1: Інтерфейс / Interface */}
           <div className="bg-[var(--fc-well)] border border-[var(--fc-border)] rounded-lg overflow-hidden">
             <button
               type="button"
@@ -214,9 +221,13 @@ export function SettingsModal({
               <div className="flex items-center gap-2.5">
                 <SlidersHorizontal className="w-4 h-4 text-[var(--fc-accent)] shrink-0" aria-hidden="true" />
                 <div>
-                  <div className="text-sm font-semibold text-[var(--fc-text)]">Інтерфейс</div>
+                  <div className="text-sm font-semibold text-[var(--fc-text)]">
+                    {isEn ? 'Interface' : 'Інтерфейс'}
+                  </div>
                   <div className="text-[11px] text-[var(--fc-subtle)]">
-                    Тема: {APP_THEMES[settings.themeMode].name} · Масштаб ({settings.uiScale}%) · Кольори панелей
+                    {isEn
+                      ? `Theme: ${APP_THEMES[settings.themeMode].nameEn} · Scale (${settings.uiScale}%) · Panel colors`
+                      : `Тема: ${APP_THEMES[settings.themeMode].name} · Масштаб (${settings.uiScale}%) · Кольори панелей`}
                   </div>
                 </div>
               </div>
@@ -239,7 +250,7 @@ export function SettingsModal({
                   <section className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <label htmlFor="ui-scale-range" className="text-xs font-semibold text-[var(--fc-text)]">
-                        Масштаб інтерфейсу
+                        {isEn ? 'Interface scale' : 'Масштаб інтерфейсу'}
                       </label>
                       <span className="text-xs font-mono tabular-nums text-[var(--fc-accent)]">
                         {settings.uiScale}%
@@ -287,7 +298,7 @@ export function SettingsModal({
                   <section className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-xs font-semibold text-[var(--fc-text)]">
-                        Вибір теми оформлення
+                        {isEn ? 'Appearance theme' : 'Вибір теми оформлення'}
                       </h3>
                       <button
                         type="button"
@@ -302,11 +313,11 @@ export function SettingsModal({
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-[var(--fc-muted)] hover:text-[var(--fc-text)] bg-[var(--fc-surface)] hover:bg-[var(--fc-surface-hover)] rounded transition-colors"
                       >
                         <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                        <span>Скинути все</span>
+                        <span>{isEn ? 'Reset all' : 'Скинути все'}</span>
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="radiogroup" aria-label="Тема оформлення">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="radiogroup" aria-label={isEn ? 'Appearance theme' : 'Тема оформлення'}>
                       {APP_THEME_LIST.map((themeDef) => {
                         const isActive = settings.themeMode === themeDef.id;
                         return (
@@ -327,7 +338,7 @@ export function SettingsModal({
                                 <span className={isActive ? 'text-[var(--fc-accent)]' : 'text-[var(--fc-muted)]'}>
                                   <ThemeIcon mode={themeDef.id} />
                                 </span>
-                                <span>{themeDef.name}</span>
+                                <span>{isEn ? themeDef.nameEn : themeDef.name}</span>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
                                 <span
@@ -345,9 +356,13 @@ export function SettingsModal({
                               </div>
                             </div>
                             <div className="text-[11px] text-[var(--fc-subtle)] truncate">
-                              {themeDef.badge ||
+                              {(isEn ? themeDef.badgeEn : themeDef.badge) ||
                                 (themeDef.id === 'light'
-                                  ? 'Світла палітра для дня'
+                                  ? isEn
+                                    ? 'Bright daylight palette'
+                                    : 'Світла палітра для дня'
+                                  : isEn
+                                  ? 'Classic Windows style'
                                   : 'Класичний стиль Windows')}
                             </div>
                           </button>
@@ -357,7 +372,7 @@ export function SettingsModal({
 
                     <div className="pt-1 space-y-2">
                       <div className="text-[11px] font-medium text-[var(--fc-muted)]">
-                        Додаткові темні палітри
+                        {isEn ? 'Additional dark palettes' : 'Додаткові темні палітри'}
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         {THEME_PRESETS.map((preset) => (
@@ -392,7 +407,7 @@ export function SettingsModal({
                               />
                             </div>
                             <div className="text-xs font-medium text-[var(--fc-text)] truncate">
-                              {preset.name}
+                              {isEn ? preset.nameEn : preset.name}
                             </div>
                           </button>
                         ))}
@@ -405,7 +420,7 @@ export function SettingsModal({
                   {/* Per-panel Color Pickers */}
                   <section className="space-y-2.5">
                     <h3 className="text-xs font-semibold text-[var(--fc-text)]">
-                      Колір окремих панелей
+                      {isEn ? 'Individual panel colors' : 'Колір окремих панелей'}
                     </h3>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {COLOR_FIELDS.map((field) => (
@@ -417,7 +432,7 @@ export function SettingsModal({
                             htmlFor={`color-${field.key}`}
                             className="text-xs text-[var(--fc-muted)] truncate"
                           >
-                            {field.label}
+                            {isEn ? field.labelEn : field.labelUk}
                           </label>
                           <div className="flex items-center gap-2 shrink-0">
                             <span className="text-[11px] font-mono text-[var(--fc-subtle)] uppercase">
@@ -451,9 +466,13 @@ export function SettingsModal({
               <div className="flex items-center gap-2.5">
                 <RefreshCw className="w-4 h-4 text-[var(--fc-accent)] shrink-0" aria-hidden="true" />
                 <div>
-                  <div className="text-sm font-semibold text-[var(--fc-text)]">Оновлення</div>
+                  <div className="text-sm font-semibold text-[var(--fc-text)]">
+                    {isEn ? 'Updates' : 'Оновлення'}
+                  </div>
                   <div className="text-[11px] text-[var(--fc-subtle)]">
-                    Версія v{APP_VERSION} · Автоматичне оновлення {settings.autoCheckUpdates ? 'увімкнено' : 'вимкнено'}
+                    {isEn
+                      ? `Version v${APP_VERSION} · Auto-update ${settings.autoCheckUpdates ? 'enabled' : 'disabled'}`
+                      : `Версія v${APP_VERSION} · Автоматичне оновлення ${settings.autoCheckUpdates ? 'увімкнено' : 'вимкнено'}`}
                   </div>
                 </div>
               </div>
@@ -476,17 +495,19 @@ export function SettingsModal({
                   <div className="p-3 bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded flex items-center justify-between gap-4">
                     <div>
                       <div className="text-xs font-semibold text-[var(--fc-text)]">
-                        Автоматичне оновлення
+                        {isEn ? 'Automatic updates' : 'Автоматичне оновлення'}
                       </div>
                       <div className="text-[11px] text-[var(--fc-subtle)] mt-0.5">
-                        Автоматично перевіряти наявність нової версії на GitHub при кожному запуску
+                        {isEn
+                          ? 'Automatically check GitHub for a new release on startup'
+                          : 'Автоматично перевіряти наявність нової версії на GitHub при кожному запуску'}
                       </div>
                     </div>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={settings.autoCheckUpdates}
-                      aria-label="Автоматичне оновлення"
+                      aria-label={isEn ? 'Automatic updates' : 'Автоматичне оновлення'}
                       onClick={() =>
                         onChangeSettings({
                           ...settings,
@@ -515,11 +536,13 @@ export function SettingsModal({
                   {/* Version and Check button */}
                   <div className="p-3.5 bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded flex flex-wrap items-center justify-between gap-4">
                     <div className="space-y-0.5">
-                      <div className="text-[11px] text-[var(--fc-subtle)]">Поточна версія програми</div>
+                      <div className="text-[11px] text-[var(--fc-subtle)]">
+                        {isEn ? 'Current version' : 'Поточна версія програми'}
+                      </div>
                       <div className="font-mono text-sm font-bold text-[var(--fc-text)]">
                         v{APP_VERSION}{' '}
                         <span className="text-xs font-normal text-[var(--fc-subtle)]">
-                          · апдейт {APP_LAST_UPDATED}
+                          · {isEn ? 'updated' : 'апдейт'} {APP_LAST_UPDATED}
                         </span>
                       </div>
                     </div>
@@ -535,7 +558,15 @@ export function SettingsModal({
                           className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`}
                           aria-hidden="true"
                         />
-                        <span>{checking ? 'Перевірка...' : 'Перевірити оновлення'}</span>
+                        <span>
+                          {checking
+                            ? isEn
+                              ? 'Checking...'
+                              : 'Перевірка...'
+                            : isEn
+                            ? 'Check for updates'
+                            : 'Перевірити оновлення'}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -547,7 +578,15 @@ export function SettingsModal({
                         className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-60 rounded transition-all whitespace-nowrap shrink-0"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{updating ? 'Оновлення...' : 'Оновити'}</span>
+                        <span>
+                          {updating
+                            ? isEn
+                              ? 'Updating...'
+                              : 'Оновлення...'
+                            : isEn
+                            ? 'Update'
+                            : 'Оновити'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -584,7 +623,11 @@ export function SettingsModal({
                           />
                           <span>
                             {releaseInfo.isNewer
-                              ? `Доступне оновлення: ${releaseInfo.tag}`
+                              ? isEn
+                                ? `Update available: ${releaseInfo.tag}`
+                                : `Доступне оновлення: ${releaseInfo.tag}`
+                              : isEn
+                              ? `You are up to date (${releaseInfo.tag})`
                               : `У вас актуальна версія (${releaseInfo.tag})`}
                           </span>
                         </div>
@@ -623,7 +666,7 @@ export function SettingsModal({
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-60 rounded transition-all"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Оновити</span>
+                        <span>{isEn ? 'Update' : 'Оновити'}</span>
                       </button>
                     </div>
                   )}
@@ -632,11 +675,11 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* Section 3: Про програму (inside Settings) */}
+          {/* Section 3: Про програму / About (inside Settings) */}
           <section className="p-4 bg-[var(--fc-well)] border border-[var(--fc-border)] rounded-lg space-y-3.5">
             <div className="flex items-center gap-2 text-xs font-semibold text-[var(--fc-accent)]">
               <Info className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Про програму</span>
+              <span>{isEn ? 'About' : 'Про програму'}</span>
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-center gap-5">
@@ -663,18 +706,22 @@ export function SettingsModal({
                     FolderCreator Portable
                   </span>
                   <span className="font-mono text-xs text-[var(--fc-accent)]">
-                    Версія {APP_VERSION}
+                    {isEn ? `Version ${APP_VERSION}` : `Версія ${APP_VERSION}`}
                   </span>
                 </div>
                 <p className="text-[var(--fc-muted)] leading-relaxed">
-                  Портативна утиліта для Windows для масового створення папок зі списку або переліку через кому з гнучкою нумерацією, вибором диска, попереднім переглядом та налаштуванням інтерфейсу.
+                  {isEn
+                    ? 'Portable Windows utility for batch folder creation from lists or comma-separated text with multi-layer numbering, drive picker, live preview, and UI customization.'
+                    : 'Портативна утиліта для Windows для масового створення папок зі списку або переліку через кому з гнучкою нумерацією, вибором диска, попереднім переглядом та налаштуванням інтерфейсу.'}
                 </p>
               </div>
             </div>
 
             <div className="pt-3 border-t border-[var(--fc-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="text-[var(--fc-muted)]">
-                <span className="text-[var(--fc-subtle)]">Останній апдейт: </span>
+                <span className="text-[var(--fc-subtle)]">
+                  {isEn ? 'Last updated: ' : 'Останній апдейт: '}
+                </span>
                 <span className="font-mono text-[var(--fc-text)]">{APP_LAST_UPDATED}</span>
               </div>
               <div className="font-semibold text-[var(--fc-text)]">{APP_DEVELOPER}</div>
@@ -693,7 +740,7 @@ export function SettingsModal({
             style={{ backgroundColor: 'var(--fc-primary-btn)' }}
             className="px-5 py-2 text-xs font-semibold text-white hover:brightness-110 rounded transition-all"
           >
-            Готово
+            {isEn ? 'Done' : 'Готово'}
           </button>
         </div>
       </div>

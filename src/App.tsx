@@ -9,6 +9,7 @@ import { TopBar, AppViewMode } from './components/TopBar';
 import { TreeCanvas } from './components/TreeCanvas';
 import {
   APP_THEMES,
+  AppLanguage,
   AppSettings,
   AppThemeMode,
   DEFAULT_APP_SETTINGS,
@@ -65,9 +66,11 @@ export default function App() {
         parsed.themeMode === 'light' || parsed.themeMode === 'windows' || parsed.themeMode === 'dark'
           ? parsed.themeMode
           : 'dark';
+      const language: AppLanguage = parsed.language === 'en' ? 'en' : 'uk';
       return {
         uiScale: parsed.uiScale ?? 100,
         themeMode,
+        language,
         autoCheckUpdates: parsed.autoCheckUpdates ?? DEFAULT_APP_SETTINGS.autoCheckUpdates,
         colors: {
           ...APP_THEMES[themeMode].colors,
@@ -188,14 +191,18 @@ export default function App() {
       if (res.ok && res.releaseInfo) {
         setStartupReleaseInfo(res.releaseInfo);
         if (res.releaseInfo.isNewer) {
-          showNotice(`Доступне оновлення ${res.releaseInfo.tag} у Налаштуваннях`);
+          showNotice(
+            settings.language === 'en'
+              ? `Update ${res.releaseInfo.tag} is available in Settings`
+              : `Доступне оновлення ${res.releaseInfo.tag} у Налаштуваннях`
+          );
         }
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [settings.autoCheckUpdates, showNotice]);
+  }, [settings.autoCheckUpdates, settings.language, showNotice]);
 
   const handleSyncExternalFolders = useCallback(
     (drive: string, subPath: string, folders: string[]) => {
@@ -326,10 +333,15 @@ export default function App() {
 
   const handleDownloadZip = async () => {
     setIsExportingZip(true);
+    const isEn = settings.language === 'en';
     try {
       if (activeView === 'mass') {
         if (massExportState.folders.length === 0) {
-          showNotice('Додайте хоча б одну папку для експорту у ZIP');
+          showNotice(
+            isEn
+              ? 'Add at least one folder before exporting to ZIP'
+              : 'Додайте хоча б одну папку для експорту у ZIP'
+          );
           return;
         }
         const count = await downloadFoldersZip(
@@ -337,11 +349,17 @@ export default function App() {
           massExportState.subPath,
           massExportState.folders
         );
-        showNotice(`Завантажено ZIP-архів (${count} папок)`);
+        showNotice(
+          isEn
+            ? `Downloaded ZIP archive (${count} folders)`
+            : `Завантажено ZIP-архів (${count} папок)`
+        );
       } else {
         const result = await downloadZipArchive(resolvedTree, exportOptions);
         showNotice(
-          `Експортовано ${resolvedTree.name}.zip (${result.folders} папок, ${result.files} файлів)`
+          isEn
+            ? `Exported ${resolvedTree.name}.zip (${result.folders} folders, ${result.files} files)`
+            : `Експортовано ${resolvedTree.name}.zip (${result.folders} папок, ${result.files} файлів)`
         );
       }
     } finally {
@@ -360,10 +378,15 @@ export default function App() {
         onDownloadZip={handleDownloadZip}
         isExportingZip={isExportingZip}
         onOpenSettings={() => setIsSettingsOpen(true)}
+        language={settings.language}
+        onChangeLanguage={(language) =>
+          setSettings((prev) => ({ ...prev, language }))
+        }
       />
 
       {activeView === 'mass' && (
         <MassFolderCreator
+          language={settings.language}
           onNotify={showNotice}
           onSyncExternalFolders={handleSyncExternalFolders}
         />
@@ -463,7 +486,9 @@ export default function App() {
         />
       )}
 
-      {activeView === 'portable' && <PortableExeView onNotify={showNotice} />}
+      {activeView === 'portable' && (
+        <PortableExeView language={settings.language} onNotify={showNotice} />
+      )}
 
       <SettingsModal
         isOpen={isSettingsOpen}

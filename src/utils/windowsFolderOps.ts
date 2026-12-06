@@ -183,26 +183,30 @@ export function formatTokenForIndex(index: number, cfg: NumberingConfig): string
   }
 }
 
-export function getLayerColumnLabel(cfg: NumberingConfig): string {
-  if (cfg.mode === 'none') return 'Без нумерації';
+export function getLayerColumnLabel(
+  cfg: NumberingConfig,
+  lang: 'uk' | 'en' = 'uk'
+): string {
+  const isEn = lang === 'en';
+  if (cfg.mode === 'none') return isEn ? 'No numbering' : 'Без нумерації';
   if (cfg.mode === 'number') {
-    return `Число (${formatTokenForIndex(0, cfg)})`;
+    return `${isEn ? 'Number' : 'Число'} (${formatTokenForIndex(0, cfg)})`;
   }
   switch (cfg.wordStyle) {
     case 'static_word': {
-      const word = cfg.wordText.trim() || 'Етап';
-      return `Слово: ${word.length > 14 ? `${word.slice(0, 14)}…` : word}`;
+      const word = cfg.wordText.trim() || (isEn ? 'Stage' : 'Етап');
+      return `${isEn ? 'Word' : 'Слово'}: ${word.length > 14 ? `${word.slice(0, 14)}…` : word}`;
     }
     case 'word_plus_num': {
       const tok = formatTokenForIndex(0, cfg);
       return tok.length > 18 ? `${tok.slice(0, 18)}…` : tok;
     }
     case 'word_list':
-      return 'Слова';
+      return isEn ? 'Words' : 'Слова';
     case 'latin_letters':
-      return 'Літери (A)';
+      return isEn ? 'Letters (A)' : 'Літери (A)';
     case 'ukrainian_letters':
-      return 'Літери (А)';
+      return isEn ? 'Ukr. Letters (А)' : 'Літери (А)';
   }
 }
 

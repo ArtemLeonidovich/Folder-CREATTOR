@@ -4,6 +4,7 @@ import {
   FOLDER_CREATOR_EXE_SHA256,
   FOLDER_CREATOR_EXE_SIZE,
 } from '../assets/folderCreatorExeBase64';
+import { AppLanguage } from '../config/appMeta';
 import {
   BUILD_PORTABLE_BAT,
   CSHARP_PORTABLE_SOURCE,
@@ -14,10 +15,12 @@ import {
 import { triggerTextDownload } from '../utils/windowsFolderOps';
 
 interface PortableExeViewProps {
+  language?: AppLanguage;
   onNotify: (msg: string) => void;
 }
 
-export function PortableExeView({ onNotify }: PortableExeViewProps) {
+export function PortableExeView({ language = 'uk', onNotify }: PortableExeViewProps) {
+  const isEn = language === 'en';
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
   const [isDownloadingBundle, setIsDownloadingBundle] = useState(false);
   const [activeCodeTab, setActiveCodeTab] = useState<'bat' | 'cs'>('bat');
@@ -27,7 +30,11 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
     setIsDownloadingZip(true);
     try {
       await downloadPortableExeZip();
-      onNotify('Завантажено FolderCreator_Portable_Win64.zip з готовим FolderCreator.exe');
+      onNotify(
+        isEn
+          ? 'Downloaded FolderCreator_Portable_Win64.zip with FolderCreator.exe'
+          : 'Завантажено FolderCreator_Portable_Win64.zip з готовим FolderCreator.exe'
+      );
     } finally {
       setIsDownloadingZip(false);
     }
@@ -35,14 +42,22 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
 
   const handleDownloadExeDirect = () => {
     downloadDirectPortableExe();
-    onNotify('Завантажено готовий портативний файл FolderCreator.exe (Windows x64)');
+    onNotify(
+      isEn
+        ? 'Downloaded portable FolderCreator.exe (Windows x64)'
+        : 'Завантажено готовий портативний файл FolderCreator.exe (Windows x64)'
+    );
   };
 
   const handleDownloadBundle = async () => {
     setIsDownloadingBundle(true);
     try {
       await downloadPortableExeBundle();
-      onNotify('Завантажено архів із вихідним кодом FolderCreator_Portable_EXE_Builder.zip');
+      onNotify(
+        isEn
+          ? 'Downloaded source code archive FolderCreator_Portable_EXE_Builder.zip'
+          : 'Завантажено архів із вихідним кодом FolderCreator_Portable_EXE_Builder.zip'
+      );
     } finally {
       setIsDownloadingBundle(false);
     }
@@ -68,15 +83,25 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
         <section className="p-6 bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded-lg flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
             <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--fc-text)]">
-              Готовий портативний файл FolderCreator.exe
+              {isEn ? 'Ready-to-Run Portable FolderCreator.exe' : 'Готовий портативний файл FolderCreator.exe'}
             </h1>
             <p className="text-sm text-[var(--fc-muted)] leading-relaxed">
-              Скомпільована автономна програма для Windows (64-bit, PE32+ GUI, {sizeKb} КБ) з підтримкою тем оформлення (Темна, Світла, Тема Windows). Щоб уникнути пошкодження або блокування `.exe` браузером чи антивірусом під час завантаження, рекомендуємо завантажити архів із готовим <code className="font-mono text-[var(--fc-accent)]">FolderCreator.exe</code> та розпакувати його на локальний диск (наприклад, <code className="font-mono text-[var(--fc-accent)]">C:\</code> чи <code className="font-mono text-[var(--fc-accent)]">D:\</code>).
+              {isEn ? (
+                <>
+                  Compiled standalone Windows application (64-bit, PE32+ GUI, {sizeKb} KB) with Dark, Light, and Windows themes plus EN/UA interface switching. To avoid browser or antivirus blocking on `.exe` downloads, download the ZIP containing <code className="font-mono text-[var(--fc-accent)]">FolderCreator.exe</code> and extract it to a local drive (e.g. <code className="font-mono text-[var(--fc-accent)]">C:\</code> or <code className="font-mono text-[var(--fc-accent)]">D:\</code>).
+                </>
+              ) : (
+                <>
+                  Скомпільована автономна програма для Windows (64-bit, PE32+ GUI, {sizeKb} КБ) з підтримкою тем оформлення (Темна, Світла, Тема Windows) та перемиканням мови EN/UA. Щоб уникнути пошкодження або блокування `.exe` браузером чи антивірусом під час завантаження, рекомендуємо завантажити архів із готовим <code className="font-mono text-[var(--fc-accent)]">FolderCreator.exe</code> та розпакувати його на локальний диск (наприклад, <code className="font-mono text-[var(--fc-accent)]">C:\</code> чи <code className="font-mono text-[var(--fc-accent)]">D:\</code>).
+                </>
+              )}
             </p>
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fc-subtle)] pt-1 font-mono">
               <span>Windows 7/10/11 (x64)</span>
               <span aria-hidden="true">·</span>
-              <span>{FOLDER_CREATOR_EXE_SIZE.toLocaleString('uk-UA')} байт</span>
+              <span>
+                {FOLDER_CREATOR_EXE_SIZE.toLocaleString(isEn ? 'en-US' : 'uk-UA')} {isEn ? 'bytes' : 'байт'}
+              </span>
               <span aria-hidden="true">·</span>
               <span>SHA-256: {FOLDER_CREATOR_EXE_SHA256.slice(0, 12)}…</span>
             </div>
@@ -93,7 +118,11 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
               <FolderArchive className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>
                 {isDownloadingZip
-                  ? 'Підготовка ZIP...'
+                  ? isEn
+                    ? 'Preparing ZIP...'
+                    : 'Підготовка ZIP...'
+                  : isEn
+                  ? 'Download FolderCreator_Portable.zip'
                   : 'Завантажити FolderCreator_Portable.zip'}
               </span>
             </button>
@@ -104,7 +133,9 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
               className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-white hover:brightness-110 rounded transition-all whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Завантажити напряму FolderCreator.exe</span>
+              <span>
+                {isEn ? 'Download FolderCreator.exe directly' : 'Завантажити напряму FolderCreator.exe'}
+              </span>
             </button>
             <button
               type="button"
@@ -115,7 +146,11 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
               <FileCode2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>
                 {isDownloadingBundle
-                  ? 'Підготовка архіву...'
+                  ? isEn
+                    ? 'Preparing archive...'
+                    : 'Підготовка архіву...'
+                  : isEn
+                  ? 'Alternative: C# source for local build'
                   : 'Альтернатива: C# код для збірки на ПК'}
               </span>
             </button>
@@ -127,20 +162,30 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
           <div className="p-4 bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded-lg space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[var(--fc-accent)]">
               <Monitor className="w-4 h-4" aria-hidden="true" />
-              <span>Налаштування інтерфейсу і тем</span>
+              <span>{isEn ? 'UI, Languages & Themes' : 'Налаштування інтерфейсу і тем'}</span>
             </div>
             <p className="text-xs text-[var(--fc-muted)] leading-relaxed">
-              Зліва — поле для вставки списку або переліку через кому та налаштування кроку нумерації (число, слово, літери). Справа — вибір диска, попередній перегляд із редагуванням і кнопка «Створити».
+              {isEn
+                ? 'Left panel: list/comma input with multi-layer numbering (numbers, words, letters) and EN/UA toggle. Right panel: drive selector, draggable column preview, and Create CTA.'
+                : 'Зліва — поле для вставки списку або переліку через кому та налаштування кроку нумерації (число, слово, літери). Справа — вибір диска, попередній перегляд із редагуванням і кнопка «Створити».'}
             </p>
           </div>
 
           <div className="p-4 bg-[var(--fc-left-panel)] border border-[var(--fc-border)] rounded-lg space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[var(--fc-accent)]">
               <HardDrive className="w-4 h-4" aria-hidden="true" />
-              <span>Реальні диски Windows</span>
+              <span>{isEn ? 'Real Windows Drives' : 'Реальні диски Windows'}</span>
             </div>
             <p className="text-xs text-[var(--fc-muted)] leading-relaxed">
-              Програма автоматично знаходить усі підключені диски (<code className="font-mono text-[var(--fc-text)]">C:\</code>, <code className="font-mono text-[var(--fc-text)]">D:\</code>, флешки), дозволяє обрати шлях через «Огляд...» та миттєво створює папки через Win32 API.
+              {isEn ? (
+                <>
+                  Automatically detects all mounted drives (<code className="font-mono text-[var(--fc-text)]">C:\</code>, <code className="font-mono text-[var(--fc-text)]">D:\</code>, USB sticks), supports Browse..., and creates folders directly via Win32 API.
+                </>
+              ) : (
+                <>
+                  Програма автоматично знаходить усі підключені диски (<code className="font-mono text-[var(--fc-text)]">C:\</code>, <code className="font-mono text-[var(--fc-text)]">D:\</code>, флешки), дозволяє обрати шлях через «Огляд...» та миттєво створює папки через Win32 API.
+                </>
+              )}
             </p>
           </div>
 
@@ -150,7 +195,15 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
               <span>100% Portable</span>
             </div>
             <p className="text-xs text-[var(--fc-muted)] leading-relaxed">
-              Використовує лише вбудовані системні DLL Windows (<code className="font-mono text-[var(--fc-text)]">user32</code>, <code className="font-mono text-[var(--fc-text)]">shell32</code>, <code className="font-mono text-[var(--fc-text)]">comctl32</code>). Якщо запускаєте з мережевого чи віртуального диска — скопіюйте на локальний диск.
+              {isEn ? (
+                <>
+                  Uses only built-in Windows system DLLs (<code className="font-mono text-[var(--fc-text)]">user32</code>, <code className="font-mono text-[var(--fc-text)]">shell32</code>, <code className="font-mono text-[var(--fc-text)]">comctl32</code>). Copy to a local drive if launching from a network share.
+                </>
+              ) : (
+                <>
+                  Використовує лише вбудовані системні DLL Windows (<code className="font-mono text-[var(--fc-text)]">user32</code>, <code className="font-mono text-[var(--fc-text)]">shell32</code>, <code className="font-mono text-[var(--fc-text)]">comctl32</code>). Якщо запускаєте з мережевого чи віртуального диска — скопіюйте на локальний диск.
+                </>
+              )}
             </p>
           </div>
         </section>
@@ -181,7 +234,7 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
                 }`}
               >
                 <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>FolderCreator.cs (альтернативна збірка)</span>
+                <span>{isEn ? 'FolderCreator.cs (alternative build)' : 'FolderCreator.cs (альтернативна збірка)'}</span>
               </button>
             </div>
 
@@ -194,12 +247,12 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
                 {copied ? (
                   <>
                     <Check className="w-3.5 h-3.5 text-[#5BA32B]" aria-hidden="true" />
-                    <span>Скопійовано</span>
+                    <span>{isEn ? 'Copied' : 'Скопійовано'}</span>
                   </>
                 ) : (
                   <>
                     <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Копіювати код</span>
+                    <span>{isEn ? 'Copy code' : 'Копіювати код'}</span>
                   </>
                 )}
               </button>
@@ -217,7 +270,7 @@ export function PortableExeView({ onNotify }: PortableExeViewProps) {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--fc-accent)] bg-[var(--fc-surface)] hover:bg-[var(--fc-surface-hover)] rounded transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Завантажити файл</span>
+                <span>{isEn ? 'Download file' : 'Завантажити файл'}</span>
               </button>
             </div>
           </div>

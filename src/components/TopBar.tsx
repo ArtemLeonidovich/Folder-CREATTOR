@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, Settings } from 'lucide-react';
-import { APP_LOGO_PATH } from '../config/appMeta';
+import { APP_LOGO_PATH, AppLanguage } from '../config/appMeta';
 
 export type AppViewMode = 'mass' | 'tree' | 'blueprints' | 'portable';
 
@@ -10,14 +10,38 @@ interface TopBarProps {
   onDownloadZip: () => void;
   isExportingZip: boolean;
   onOpenSettings: () => void;
+  language: AppLanguage;
+  onChangeLanguage: (lang: AppLanguage) => void;
 }
 
-const NAV_ITEMS: { id: AppViewMode; label: string }[] = [
-  { id: 'mass', label: 'Масове створення' },
-  { id: 'tree', label: 'Дерево проєкту' },
-  { id: 'blueprints', label: 'Шаблони' },
-  { id: 'portable', label: 'Portable .EXE' },
-];
+function FlagUA() {
+  return (
+    <svg
+      viewBox="0 0 18 12"
+      className="w-4 h-[11px] rounded-[2px] shrink-0 border border-black/20"
+      aria-hidden="true"
+    >
+      <rect width="18" height="6" fill="#0057B7" />
+      <rect y="6" width="18" height="6" fill="#FFD700" />
+    </svg>
+  );
+}
+
+function FlagEN() {
+  return (
+    <svg
+      viewBox="0 0 18 12"
+      className="w-4 h-[11px] rounded-[2px] shrink-0 border border-black/20"
+      aria-hidden="true"
+    >
+      <rect width="18" height="12" fill="#012169" />
+      <path d="M0,0 L18,12 M18,0 L0,12" stroke="#FFFFFF" strokeWidth="2.2" />
+      <path d="M0,0 L18,12 M18,0 L0,12" stroke="#C8102E" strokeWidth="1.1" />
+      <path d="M9,0 V12 M0,6 H18" stroke="#FFFFFF" strokeWidth="3.2" />
+      <path d="M9,0 V12 M0,6 H18" stroke="#C8102E" strokeWidth="1.8" />
+    </svg>
+  );
+}
 
 export function TopBar({
   activeView,
@@ -25,9 +49,19 @@ export function TopBar({
   onDownloadZip,
   isExportingZip,
   onOpenSettings,
+  language,
+  onChangeLanguage,
 }: TopBarProps) {
   const [logoFailed, setLogoFailed] = useState(false);
   const [showUkrainianTitle, setShowUkrainianTitle] = useState(false);
+  const isEn = language === 'en';
+
+  const navItems: { id: AppViewMode; label: string }[] = [
+    { id: 'mass', label: isEn ? 'Mass Creator' : 'Масове створення' },
+    { id: 'tree', label: isEn ? 'Project Tree' : 'Дерево проєкту' },
+    { id: 'blueprints', label: isEn ? 'Blueprints' : 'Шаблони' },
+    { id: 'portable', label: 'Portable .EXE' },
+  ];
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -42,7 +76,7 @@ export function TopBar({
         backgroundColor: 'var(--fc-shell)',
         borderColor: 'var(--fc-border)',
       }}
-      className="h-[68px] shrink-0 border-b px-4 lg:px-6 flex items-center justify-between gap-6"
+      className="h-[68px] shrink-0 border-b px-4 lg:px-6 flex items-center justify-between gap-4 lg:gap-6"
     >
       {/* Zone 1: Transparent Brand Logo + smooth 3s alternating title */}
       <button
@@ -78,8 +112,11 @@ export function TopBar({
       </button>
 
       {/* Zone 2: Clean Workspace Navigation */}
-      <nav aria-label="Режими роботи" className="flex items-center gap-5 lg:gap-6 overflow-x-auto">
-        {NAV_ITEMS.map((item) => {
+      <nav
+        aria-label={isEn ? 'Workspace modes' : 'Режими роботи'}
+        className="flex items-center gap-5 lg:gap-6 overflow-x-auto"
+      >
+        {navItems.map((item) => {
           const isActive = activeView === item.id;
           return (
             <button
@@ -104,18 +141,60 @@ export function TopBar({
         })}
       </nav>
 
-      {/* Zone 3: Settings (without version text) + ZIP Export */}
+      {/* Zone 3: Language Switcher (UA / EN with flags) + Settings + ZIP Export */}
       <div className="flex items-center gap-2 shrink-0">
+        <div
+          role="group"
+          aria-label={isEn ? 'Interface language' : 'Мова інтерфейсу'}
+          style={{ borderColor: 'var(--fc-border)' }}
+          className="inline-flex items-center p-0.5 bg-[var(--fc-well)] border rounded shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => onChangeLanguage('uk')}
+            aria-pressed={language === 'uk'}
+            title="Українська мова"
+            style={
+              language === 'uk'
+                ? { backgroundColor: 'var(--fc-surface-hover)', color: 'var(--fc-accent)' }
+                : undefined
+            }
+            className={`inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-semibold rounded-sm transition-colors whitespace-nowrap ${
+              language === 'uk' ? '' : 'text-[var(--fc-muted)] hover:text-[var(--fc-text)]'
+            }`}
+          >
+            <FlagUA />
+            <span>UA</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeLanguage('en')}
+            aria-pressed={language === 'en'}
+            title="English language"
+            style={
+              language === 'en'
+                ? { backgroundColor: 'var(--fc-surface-hover)', color: 'var(--fc-accent)' }
+                : undefined
+            }
+            className={`inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-semibold rounded-sm transition-colors whitespace-nowrap ${
+              language === 'en' ? '' : 'text-[var(--fc-muted)] hover:text-[var(--fc-text)]'
+            }`}
+          >
+            <FlagEN />
+            <span>EN</span>
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={onOpenSettings}
-          title="Налаштування, оновлення та відомості про програму"
-          aria-label="Налаштування"
+          title={isEn ? 'Settings, updates & about' : 'Налаштування, оновлення та відомості про програму'}
+          aria-label={isEn ? 'Settings' : 'Налаштування'}
           style={{ borderColor: 'var(--fc-border)' }}
           className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[var(--fc-muted)] hover:text-[var(--fc-text)] bg-[var(--fc-surface)] hover:bg-[var(--fc-surface-hover)] border rounded transition-colors whitespace-nowrap shrink-0"
         >
           <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span className="hidden md:inline">Налаштування</span>
+          <span className="hidden md:inline">{isEn ? 'Settings' : 'Налаштування'}</span>
         </button>
 
         <button
@@ -127,7 +206,13 @@ export function TopBar({
         >
           <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span className="hidden sm:inline">
-            {isExportingZip ? 'Архівація...' : 'Завантажити ZIP'}
+            {isExportingZip
+              ? isEn
+                ? 'Zipping...'
+                : 'Архівація...'
+              : isEn
+              ? 'Download ZIP'
+              : 'Завантажити ZIP'}
           </span>
         </button>
       </div>

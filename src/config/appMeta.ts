@@ -1,5 +1,5 @@
-export const APP_VERSION = '1.0.16';
-export const APP_LAST_UPDATED = '06.12.2026, 01:12';
+export const APP_VERSION = '1.0.17';
+export const APP_LAST_UPDATED = '06.12.2026, 01:22';
 export const APP_DEVELOPER = 'Developed by Artem Leonidovych';
 export const OFFICIAL_GITHUB_REPO = 'ArtemLeonidovich/Folder-CREATTOR';
 export const OFFICIAL_GITHUB_REPOS = [
@@ -10,6 +10,8 @@ export const APP_LOGO_PATH = '/assets/aistudio/FolderCreator_logo_transparent_70
 export const APP_ICON_PATH = '/assets/aistudio/FolderCreator_app_icon_transparent_ee7785ca.png';
 
 export type AppThemeMode = 'dark' | 'light' | 'windows';
+
+export type AppLanguage = 'uk' | 'en';
 
 export interface PanelColors {
   shell: string;
@@ -42,7 +44,9 @@ export interface ThemeTokens {
 export interface ThemeDefinition {
   id: AppThemeMode;
   name: string;
+  nameEn: string;
   badge?: string;
+  badgeEn?: string;
   colors: PanelColors;
   tokens: ThemeTokens;
 }
@@ -50,6 +54,7 @@ export interface ThemeDefinition {
 export interface AppSettings {
   uiScale: number; // 80..145 percent
   themeMode: AppThemeMode;
+  language: AppLanguage;
   autoCheckUpdates: boolean;
   colors: PanelColors;
 }
@@ -69,7 +74,9 @@ export const APP_THEMES: Record<AppThemeMode, ThemeDefinition> = {
   dark: {
     id: 'dark',
     name: 'Темна',
+    nameEn: 'Dark',
     badge: 'За замовчуванням',
+    badgeEn: 'Default',
     colors: { ...DEFAULT_PANEL_COLORS },
     tokens: {
       surface: '#202F42',
@@ -91,6 +98,7 @@ export const APP_THEMES: Record<AppThemeMode, ThemeDefinition> = {
   light: {
     id: 'light',
     name: 'Світла',
+    nameEn: 'Light',
     colors: {
       shell: '#E8EEF5',
       canvas: '#F4F7FB',
@@ -121,6 +129,7 @@ export const APP_THEMES: Record<AppThemeMode, ThemeDefinition> = {
   windows: {
     id: 'windows',
     name: 'Тема Windows',
+    nameEn: 'Windows Theme',
     colors: {
       shell: '#E6E9EE',
       canvas: '#F3F3F3',
@@ -159,18 +168,21 @@ export const APP_THEME_LIST: ThemeDefinition[] = [
 export const THEME_PRESETS: {
   id: string;
   name: string;
+  nameEn: string;
   themeMode: AppThemeMode;
   colors: PanelColors;
 }[] = [
   {
     id: 'steam-classic',
     name: 'Steam Класичний',
+    nameEn: 'Steam Classic',
     themeMode: 'dark',
     colors: { ...DEFAULT_PANEL_COLORS },
   },
   {
     id: 'steam-library',
     name: 'Steam Синій',
+    nameEn: 'Steam Blue',
     themeMode: 'dark',
     colors: {
       shell: '#101822',
@@ -186,6 +198,7 @@ export const THEME_PRESETS: {
   {
     id: 'dark-carbon',
     name: 'Темний графіт',
+    nameEn: 'Dark Graphite',
     themeMode: 'dark',
     colors: {
       shell: '#111317',
@@ -201,6 +214,7 @@ export const THEME_PRESETS: {
   {
     id: 'tactical-olive',
     name: 'Оливковий',
+    nameEn: 'Tactical Olive',
     themeMode: 'dark',
     colors: {
       shell: '#131915',
@@ -218,6 +232,7 @@ export const THEME_PRESETS: {
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   uiScale: 100,
   themeMode: 'dark',
+  language: 'uk',
   autoCheckUpdates: true,
   colors: { ...DEFAULT_PANEL_COLORS },
 };

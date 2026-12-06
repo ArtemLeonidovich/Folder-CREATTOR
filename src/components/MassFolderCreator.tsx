@@ -24,6 +24,7 @@ import {
 import {
   APP_LAST_UPDATED,
   APP_VERSION,
+  AppLanguage,
 } from '../config/appMeta';
 import { downloadDirectPortableExe } from '../utils/portableExeBuilder';
 import {
@@ -61,10 +62,23 @@ const SAMPLE_LIST_TEXT = `Документи
 Фінальний_рендер
 Резервні_копії`;
 
+const SAMPLE_LIST_TEXT_EN = `Documents
+Photo_Shoot
+Raw_Video
+Editing
+Graphics_Titles
+Audio_Tracks
+Final_Render
+Backups`;
+
 const SAMPLE_COMMA_TEXT =
   'Бриф, Дослідження, Концепти, Макет_Головної, Типографіка, Брендбук, Файли_для_друку, Веб_експорт';
 
+const SAMPLE_COMMA_TEXT_EN =
+  'Brief, Research, Concepts, Homepage_Layout, Typography, Brandbook, Print_Files, Web_Export';
+
 interface MassFolderCreatorProps {
+  language?: AppLanguage;
   onNotify: (msg: string) => void;
   onSyncExternalFolders?: (drive: string, subPath: string, folderNames: string[]) => void;
 }
@@ -134,9 +148,11 @@ function applyUnifiedTypeToConfig(
 }
 
 export function MassFolderCreator({
+  language = 'uk',
   onNotify,
   onSyncExternalFolders,
 }: MassFolderCreatorProps) {
+  const isEn = language === 'en';
   // Left Panel State
   const [rawInput, setRawInput] = useState<string>(SAMPLE_LIST_TEXT);
   const [delimiterMode, setDelimiterMode] = useState<InputDelimiterMode>('auto');
@@ -437,7 +453,7 @@ export function MassFolderCreator({
         seqIndex !== null && hasTokenColumns
           ? composeFolderNameFromOrder(folderName, seqIndex, activeSegmentOrder, layersById)
           : folderName;
-      const targetName = finalName || 'Нова_папка';
+      const targetName = finalName || (isEn ? 'New_Folder' : 'Нова_папка');
       const hasBadChars = hasInvalidWindowsChars(finalName);
       const sanitizedName = sanitizeWindowsPath(targetName);
       const fullPreviewPath = fullBasePath.endsWith('\\')
@@ -486,6 +502,7 @@ export function MassFolderCreator({
     hasTokenColumns,
     activeSegmentOrder,
     layersById,
+    isEn,
   ]);
 
   const activeFolderNames = useMemo(() => {
@@ -522,11 +539,12 @@ export function MassFolderCreator({
   }, [previewRows, previewSearch]);
 
   const exampleTokenPreview = useMemo(() => {
-    if (!hasTokenColumns) return 'Назва_папки';
-    const first = composeFolderNameFromOrder('Папка', 0, activeSegmentOrder, layersById);
-    const second = composeFolderNameFromOrder('Папка', 1, activeSegmentOrder, layersById);
+    if (!hasTokenColumns) return isEn ? 'Folder_Name' : 'Назва_папки';
+    const sampleBase = isEn ? 'Folder' : 'Папка';
+    const first = composeFolderNameFromOrder(sampleBase, 0, activeSegmentOrder, layersById);
+    const second = composeFolderNameFromOrder(sampleBase, 1, activeSegmentOrder, layersById);
     return `${first}  ·  ${second}`;
-  }, [hasTokenColumns, activeSegmentOrder, layersById]);
+  }, [hasTokenColumns, activeSegmentOrder, layersById, isEn]);
 
   const hasManualEdits =
     Object.keys(manualEdits).length > 0 ||
@@ -544,14 +562,14 @@ export function MassFolderCreator({
     setRawInput(unique.join('\n'));
     setManualEdits({});
     setRemovedIndices({});
-    onNotify(`Залишено ${unique.length} унікальних назв`);
+    onNotify(isEn ? `Kept ${unique.length} unique names` : `Залишено ${unique.length} унікальних назв`);
   };
 
   const handleResetManualEdits = () => {
     setManualEdits({});
     setRemovedIndices({});
     setExtraFolders([]);
-    onNotify('Ручні зміни у попередньому перегляді скинуто');
+    onNotify(isEn ? 'Manual preview edits reset' : 'Ручні зміни у попередньому перегляді скинуто');
   };
 
   const handleAddManualFolder = () => {
@@ -560,7 +578,7 @@ export function MassFolderCreator({
       ...prev,
       {
         id: `extra-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: `Нова_папка_${String(idx).padStart(2, '0')}`,
+        name: `${isEn ? 'New_Folder_' : 'Нова_папка_'}${String(idx).padStart(2, '0')}`,
       },
     ]);
   };
@@ -590,8 +608,9 @@ export function MassFolderCreator({
     if (typeof window === 'undefined' || !('showDirectoryPicker' in window)) {
       setActionResult({
         ok: false,
-        message:
-          'Прямий вибір диска доступний у Chrome / Edge поза вбудованими фреймами. Використовуйте створення через Windows .BAT або .ZIP.',
+        message: isEn
+          ? 'Direct folder picker is available in Chrome / Edge outside embedded frames. Use Windows .BAT or .ZIP instead.'
+          : 'Прямий вибір диска доступний у Chrome / Edge поза вбудованими фреймами. Використовуйте створення через Windows .BAT або .ZIP.',
       });
       return;
     }
@@ -606,20 +625,23 @@ export function MassFolderCreator({
       setCreateMethod('disk');
       setActionResult({
         ok: true,
-        message: `Підключено локальну теку "${handle.name}". Натисніть «Створити», щоб записати папки прямо туди.`,
+        message: isEn
+          ? `Connected local folder "${handle.name}". Click "Create" to write folders directly inside it.`
+          : `Підключено локальну теку "${handle.name}". Натисніть «Створити», щоб записати папки прямо туди.`,
       });
     } catch (err) {
       const domErr = err as DOMException;
       if (domErr?.name === 'SecurityError') {
         setActionResult({
           ok: false,
-          message:
-            'Вбудоване вікно перегляду блокує вікно вибору диска. Оберіть метод «Windows .BAT» — скрипт створить папки саме на обраному диску.',
+          message: isEn
+            ? 'Embedded preview blocks the directory picker. Select "Windows .BAT" to create folders on your chosen drive.'
+            : 'Вбудоване вікно перегляду блокує вікно вибору диска. Оберіть метод «Windows .BAT» — скрипт створить папки саме на обраному диску.',
         });
       } else if (domErr?.name !== 'AbortError') {
         setActionResult({
           ok: false,
-          message: domErr?.message || 'Не вдалося відкрити вибір теки.',
+          message: domErr?.message || (isEn ? 'Failed to open directory picker.' : 'Не вдалося відкрити вибір теки.'),
         });
       }
     }
@@ -649,7 +671,9 @@ export function MassFolderCreator({
     if (activeFolderNames.length === 0) {
       setActionResult({
         ok: false,
-        message: 'Додайте хоча б одну назву папки у список зліва перед створенням.',
+        message: isEn
+          ? 'Add at least one folder name to the list on the left before creating.'
+          : 'Додайте хоча б одну назву папки у список зліва перед створенням.',
       });
       return;
     }
@@ -669,18 +693,24 @@ export function MassFolderCreator({
       } else if (createMethod === 'bat') {
         const bat = generateWindowsBatScript(driveLetter, subPath, activeFolderNames);
         triggerTextDownload(`create-folders-${driveLetter.toUpperCase()}.bat`, bat, false);
-        const msg = `Завантажено Windows-скрипт для диска ${fullBasePath} (${activeFolderNames.length} папок). Запустіть файл подвійним кліком.`;
+        const msg = isEn
+          ? `Downloaded Windows script for ${fullBasePath} (${activeFolderNames.length} folders). Double-click to run.`
+          : `Завантажено Windows-скрипт для диска ${fullBasePath} (${activeFolderNames.length} папок). Запустіть файл подвійним кліком.`;
         setActionResult({ ok: true, message: msg });
         onNotify(msg);
       } else if (createMethod === 'ps1') {
         const ps1 = generateWindowsPs1Script(driveLetter, subPath, activeFolderNames);
         triggerTextDownload(`create-folders-${driveLetter.toUpperCase()}.ps1`, ps1, true);
-        const msg = `Завантажено PowerShell-скрипт для ${fullBasePath} (${activeFolderNames.length} папок).`;
+        const msg = isEn
+          ? `Downloaded PowerShell script for ${fullBasePath} (${activeFolderNames.length} folders).`
+          : `Завантажено PowerShell-скрипт для ${fullBasePath} (${activeFolderNames.length} папок).`;
         setActionResult({ ok: true, message: msg });
         onNotify(msg);
       } else {
         const count = await downloadFoldersZip(driveLetter, subPath, activeFolderNames);
-        const msg = `Завантажено ZIP-архів із ${count} папками.`;
+        const msg = isEn
+          ? `Downloaded ZIP archive with ${count} folders.`
+          : `Завантажено ZIP-архів із ${count} папками.`;
         setActionResult({ ok: true, message: msg });
         onNotify(msg);
       }
@@ -717,24 +747,24 @@ export function MassFolderCreator({
             >
               <div>
                 <h1 className="font-display text-sm font-semibold text-[var(--fc-text)]">
-                  1. Вхідний список папок
+                  {isEn ? '1. Input Folder List' : '1. Вхідний список папок'}
                 </h1>
                 <p className="text-xs text-[var(--fc-subtle)]">
-                  Вставте назви стовпцем або через кому
+                  {isEn ? 'Paste folder names line by line or comma-separated' : 'Вставте назви стовпцем або через кому'}
                 </p>
               </div>
 
               {/* Delimiter Segmented Control */}
               <div
                 role="group"
-                aria-label="Режим розбиття тексту"
+                aria-label={isEn ? 'Text split mode' : 'Режим розбиття тексту'}
                 className="flex items-center p-0.5 bg-[var(--fc-well)] border border-[var(--fc-border)] rounded"
               >
                 {(
                   [
-                    { id: 'auto', label: 'Авто' },
-                    { id: 'lines', label: 'Список' },
-                    { id: 'comma', label: 'Через кому' },
+                    { id: 'auto', label: isEn ? 'Auto' : 'Авто' },
+                    { id: 'lines', label: isEn ? 'List' : 'Список' },
+                    { id: 'comma', label: isEn ? 'Comma' : 'Через кому' },
                   ] as { id: InputDelimiterMode; label: string }[]
                 ).map((opt) => (
                   <button
@@ -757,41 +787,42 @@ export function MassFolderCreator({
             <div className="p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-[var(--fc-muted)] tabular-nums">
-                  Розпізнано елементів: <strong className="text-[var(--fc-accent)]">{parsedNames.length}</strong>
+                  {isEn ? 'Detected items:' : 'Розпізнано елементів:'}{' '}
+                  <strong className="text-[var(--fc-accent)]">{parsedNames.length}</strong>
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
-                      setRawInput(SAMPLE_LIST_TEXT);
+                      setRawInput(isEn ? SAMPLE_LIST_TEXT_EN : SAMPLE_LIST_TEXT);
                       setDelimiterMode('auto');
                       setManualEdits({});
                       setRemovedIndices({});
                     }}
                     className="px-2 py-1 text-xs text-[var(--fc-accent)] hover:bg-[var(--fc-surface)] rounded transition-colors whitespace-nowrap shrink-0"
                   >
-                    Приклад списком
+                    {isEn ? 'Sample list' : 'Приклад списком'}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setRawInput(SAMPLE_COMMA_TEXT);
+                      setRawInput(isEn ? SAMPLE_COMMA_TEXT_EN : SAMPLE_COMMA_TEXT);
                       setDelimiterMode('auto');
                       setManualEdits({});
                       setRemovedIndices({});
                     }}
                     className="px-2 py-1 text-xs text-[var(--fc-accent)] hover:bg-[var(--fc-surface)] rounded transition-colors whitespace-nowrap shrink-0"
                   >
-                    Через кому
+                    {isEn ? 'Comma list' : 'Через кому'}
                   </button>
                   <button
                     type="button"
                     onClick={handleDeduplicate}
-                    title="Видалити дублікати"
+                    title={isEn ? 'Remove duplicates' : 'Видалити дублікати'}
                     className="inline-flex items-center gap-1 px-2 py-1 text-xs text-[var(--fc-muted)] hover:text-[var(--fc-text)] hover:bg-[var(--fc-surface)] rounded transition-colors whitespace-nowrap shrink-0"
                   >
                     <ListFilter className="w-3 h-3" aria-hidden="true" />
-                    <span>Дублікати</span>
+                    <span>{isEn ? 'Dedupe' : 'Дублікати'}</span>
                   </button>
                   <button
                     type="button"
@@ -800,11 +831,11 @@ export function MassFolderCreator({
                       setManualEdits({});
                       setRemovedIndices({});
                     }}
-                    title="Очистити поле"
+                    title={isEn ? 'Clear input' : 'Очистити поле'}
                     className="inline-flex items-center gap-1 px-2 py-1 text-xs text-[var(--fc-muted)] hover:text-red-500 hover:bg-[var(--fc-surface)] rounded transition-colors whitespace-nowrap shrink-0"
                   >
                     <Eraser className="w-3 h-3" aria-hidden="true" />
-                    <span>Очистити</span>
+                    <span>{isEn ? 'Clear' : 'Очистити'}</span>
                   </button>
                 </div>
               </div>
@@ -817,8 +848,12 @@ export function MassFolderCreator({
                   setRemovedIndices({});
                 }}
                 rows={9}
-                aria-label="Список назв папок"
-                placeholder={`Вставте назви папок:\nДокументи\nФотографії\nВідео\n\nабо через кому:\nПапка1, Папка2, Папка3`}
+                aria-label={isEn ? 'Folder names list' : 'Список назв папок'}
+                placeholder={
+                  isEn
+                    ? `Paste folder names:\nDocuments\nPhotos\nVideos\n\nor comma-separated:\nFolder1, Folder2, Folder3`
+                    : `Вставте назви папок:\nДокументи\nФотографії\nВідео\n\nабо через кому:\nПапка1, Папка2, Папка3`
+                }
                 style={{
                   backgroundColor: 'var(--fc-well)',
                   borderColor: 'var(--fc-border)',
@@ -827,7 +862,8 @@ export function MassFolderCreator({
                 className="w-full p-3.5 text-sm font-mono leading-relaxed border focus:border-[var(--fc-accent)] rounded placeholder:text-[var(--fc-placeholder)] focus:outline-none resize-y min-h-[190px]"
               />
               <p className="text-xs text-[var(--fc-subtle)]">
-                Підтримуються підпапки через скісну риску, наприклад: <code className="font-mono text-[var(--fc-accent)]">Проєкт/Макет</code>
+                {isEn ? 'Nested subfolders supported via slash, e.g.:' : 'Підтримуються підпапки через скісну риску, наприклад:'}{' '}
+                <code className="font-mono text-[var(--fc-accent)]">{isEn ? 'Project/Layout' : 'Проєкт/Макет'}</code>
               </p>
             </div>
 
@@ -835,7 +871,7 @@ export function MassFolderCreator({
             <div className="p-4 border-t border-[var(--fc-border)] bg-[var(--fc-subpanel)] space-y-3.5 flex-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-semibold text-[var(--fc-text)]">
-                  2. Нумерація та крок
+                  {isEn ? '2. Numbering & Step' : '2. Нумерація та крок'}
                 </h2>
                 <span className="text-xs font-mono text-[var(--fc-accent)] truncate max-w-[230px]">
                   {exampleTokenPreview}
@@ -849,7 +885,13 @@ export function MassFolderCreator({
                     htmlFor="num-type-select"
                     className="block text-xs text-[var(--fc-muted)]"
                   >
-                    {editingLayerId ? 'Редагування шару:' : 'Тип нумерації:'}
+                    {editingLayerId
+                      ? isEn
+                        ? 'Editing layer:'
+                        : 'Редагування шару:'
+                      : isEn
+                      ? 'Numbering type:'
+                      : 'Тип нумерації:'}
                   </label>
                   {editingLayerId && (
                     <button
@@ -857,7 +899,7 @@ export function MassFolderCreator({
                       onClick={() => setEditingLayerId(null)}
                       className="text-xs text-[var(--fc-accent)] hover:underline"
                     >
-                      Готово
+                      {isEn ? 'Done' : 'Готово'}
                     </button>
                   )}
                 </div>
@@ -875,20 +917,20 @@ export function MassFolderCreator({
                     }}
                     className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
                   >
-                    <option value="none">Без нумерації</option>
-                    <option value="number">Число з кроком (01, 02, 03...)</option>
-                    <option value="static_word">Слово (текст без числа)</option>
-                    <option value="word_plus_num">Слово + число з кроком (Етап 01...)</option>
-                    <option value="word_list">Перелік слів через кому з кроком</option>
-                    <option value="latin_letters">Латинські літери (A, B, C...) з кроком</option>
-                    <option value="ukrainian_letters">Українські літери (А, Б, В...) з кроком</option>
+                    <option value="none">{isEn ? 'No numbering' : 'Без нумерації'}</option>
+                    <option value="number">{isEn ? 'Number with step (01, 02, 03...)' : 'Число з кроком (01, 02, 03...)'}</option>
+                    <option value="static_word">{isEn ? 'Word (static text without number)' : 'Слово (текст без числа)'}</option>
+                    <option value="word_plus_num">{isEn ? 'Word + number with step (Stage 01...)' : 'Слово + число з кроком (Етап 01...)'}</option>
+                    <option value="word_list">{isEn ? 'Comma-separated word list with step' : 'Перелік слів через кому з кроком'}</option>
+                    <option value="latin_letters">{isEn ? 'Latin letters (A, B, C...) with step' : 'Латинські літери (A, B, C...) з кроком'}</option>
+                    <option value="ukrainian_letters">{isEn ? 'Ukrainian letters (А, Б, В...) with step' : 'Українські літери (А, Б, В...) з кроком'}</option>
                   </select>
 
                   <button
                     type="button"
                     onClick={handleAddNumberingLayer}
-                    title="Додати ще одну нумерацію або слово"
-                    aria-label="Додати ще одну нумерацію або слово"
+                    title={isEn ? 'Add another numbering or word layer' : 'Додати ще одну нумерацію або слово'}
+                    aria-label={isEn ? 'Add another numbering or word layer' : 'Додати ще одну нумерацію або слово'}
                     style={{ backgroundColor: 'var(--fc-primary-btn)' }}
                     className="inline-flex items-center justify-center w-8 h-8 rounded text-white hover:brightness-110 active:brightness-95 transition-all shrink-0"
                   >
@@ -901,18 +943,19 @@ export function MassFolderCreator({
               {layers.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] text-[var(--fc-subtle)]">
-                    <span>Додані шари ({layers.length}):</span>
+                    <span>{isEn ? `Added layers (${layers.length}):` : `Додані шари (${layers.length}):`}</span>
                     <button
                       type="button"
                       onClick={handleClearAllLayers}
                       className="text-[var(--fc-muted)] hover:text-red-500 transition-colors"
                     >
-                      Очистити всі
+                      {isEn ? 'Clear all' : 'Очистити всі'}
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {layers.map((layer, lIdx) => {
                       const isEditing = editingLayerId === layer.id;
+                      const lbl = getLayerColumnLabel(layer, language);
                       return (
                         <div
                           key={layer.id}
@@ -927,16 +970,16 @@ export function MassFolderCreator({
                             onClick={() =>
                               setEditingLayerId((cur) => (cur === layer.id ? null : layer.id))
                             }
-                            title="Натисніть, щоб змінити параметри шару"
+                            title={isEn ? 'Click to edit layer parameters' : 'Натисніть, щоб змінити параметри шару'}
                             className="font-mono text-[11px] hover:underline truncate max-w-[150px]"
                           >
-                            {lIdx + 1}. {getLayerColumnLabel(layer)}
+                            {lIdx + 1}. {lbl}
                           </button>
                           <button
                             type="button"
                             onClick={() => handleRemoveSegment(layer.id)}
-                            title="Видалити шар"
-                            aria-label={`Видалити ${getLayerColumnLabel(layer)}`}
+                            title={isEn ? 'Remove layer' : 'Видалити шар'}
+                            aria-label={`${isEn ? 'Remove' : 'Видалити'} ${lbl}`}
                             className="p-0.5 text-[var(--fc-subtle)] hover:text-red-500 rounded transition-colors"
                           >
                             <X className="w-3 h-3" aria-hidden="true" />
@@ -956,7 +999,7 @@ export function MassFolderCreator({
                         htmlFor="num-start"
                         className="block text-xs text-[var(--fc-muted)] mb-1"
                       >
-                        Початок
+                        {isEn ? 'Start' : 'Початок'}
                       </label>
                       <input
                         id="num-start"
@@ -976,7 +1019,7 @@ export function MassFolderCreator({
                         htmlFor="num-step"
                         className="block text-xs text-[var(--fc-muted)] mb-1"
                       >
-                        Крок числа
+                        {isEn ? 'Step' : 'Крок числа'}
                       </label>
                       <input
                         id="num-step"
@@ -997,7 +1040,7 @@ export function MassFolderCreator({
                         htmlFor="num-digits"
                         className="block text-xs text-[var(--fc-muted)] mb-1"
                       >
-                        Формат цифр
+                        {isEn ? 'Digits' : 'Формат цифр'}
                       </label>
                       <select
                         id="num-digits"
@@ -1020,7 +1063,7 @@ export function MassFolderCreator({
 
                   {/* Quick Step Presets */}
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-xs text-[var(--fc-subtle)] mr-1">Швидкий крок:</span>
+                    <span className="text-xs text-[var(--fc-subtle)] mr-1">{isEn ? 'Quick step:' : 'Швидкий крок:'}</span>
                     {[1, 2, 5, 10, 100].map((presetStep) => (
                       <button
                         key={presetStep}
@@ -1050,9 +1093,15 @@ export function MassFolderCreator({
                         className="block text-xs text-[var(--fc-muted)] mb-1"
                       >
                         {activeLayer.wordStyle === 'static_word'
-                          ? 'Слово або текст (додається до кожної папки)'
+                          ? isEn
+                            ? 'Word or text (added to every folder)'
+                            : 'Слово або текст (додається до кожної папки)'
                           : activeLayer.wordStyle === 'word_plus_num'
-                          ? 'Слово для нумерації (напр. Етап, Том, Частина)'
+                          ? isEn
+                            ? 'Word for numbering (e.g. Stage, Vol, Part)'
+                            : 'Слово для нумерації (напр. Етап, Том, Частина)'
+                          : isEn
+                          ? 'Comma-separated words (stepped sequentially)'
                           : 'Слова через кому (використовуються з обраним кроком)'}
                       </label>
                       <input
@@ -1064,7 +1113,11 @@ export function MassFolderCreator({
                         }
                         placeholder={
                           activeLayer.wordStyle === 'word_list'
-                            ? 'Перший, Другий, Третій, Четвертий'
+                            ? isEn
+                              ? 'First, Second, Third, Fourth'
+                              : 'Перший, Другий, Третій, Четвертий'
+                            : isEn
+                            ? 'Stage'
                             : 'Етап'
                         }
                         className="w-full px-3 py-1.5 text-sm bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
@@ -1080,7 +1133,11 @@ export function MassFolderCreator({
                           className="block text-xs text-[var(--fc-muted)] mb-1"
                         >
                           {activeLayer.wordStyle === 'word_plus_num'
-                            ? 'Крок числа'
+                            ? isEn
+                              ? 'Number step'
+                              : 'Крок числа'
+                            : isEn
+                            ? 'Word / letter step'
                             : 'Крок слова / літери'}
                         </label>
                         <div className="flex items-center gap-1.5">
@@ -1136,7 +1193,7 @@ export function MassFolderCreator({
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label htmlFor="wpn-start" className="block text-xs text-[var(--fc-muted)] mb-1">
-                              Початок
+                              {isEn ? 'Start' : 'Початок'}
                             </label>
                             <input
                               id="wpn-start"
@@ -1153,7 +1210,7 @@ export function MassFolderCreator({
                           </div>
                           <div>
                             <label htmlFor="wpn-pad" className="block text-xs text-[var(--fc-muted)] mb-1">
-                              Цифр
+                              {isEn ? 'Digits' : 'Цифр'}
                             </label>
                             <select
                               id="wpn-pad"
@@ -1182,7 +1239,7 @@ export function MassFolderCreator({
                 <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[var(--fc-border)]">
                   <div>
                     <label htmlFor="num-pos" className="block text-xs text-[var(--fc-muted)] mb-1">
-                      Позиція
+                      {isEn ? 'Position' : 'Позиція'}
                     </label>
                     <select
                       id="num-pos"
@@ -1192,14 +1249,14 @@ export function MassFolderCreator({
                       }
                       className="w-full px-2.5 py-1.5 text-xs bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
                     >
-                      <option value="prefix">На початку (Префікс)</option>
-                      <option value="suffix">В кінці (Суфікс)</option>
+                      <option value="prefix">{isEn ? 'At start (Prefix)' : 'На початку (Префікс)'}</option>
+                      <option value="suffix">{isEn ? 'At end (Suffix)' : 'В кінці (Суфікс)'}</option>
                     </select>
                   </div>
 
                   <div>
                     <label htmlFor="num-sep" className="block text-xs text-[var(--fc-muted)] mb-1">
-                      Розділювач
+                      {isEn ? 'Separator' : 'Розділювач'}
                     </label>
                     <select
                       id="num-sep"
@@ -1212,10 +1269,10 @@ export function MassFolderCreator({
                       }
                       className="w-full px-2.5 py-1.5 text-xs font-mono bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
                     >
-                      <option value="_">_ (підкреслення)</option>
-                      <option value="-">- (дефіс)</option>
-                      <option value=" ">пробіл</option>
-                      <option value=". ">. (крапка з пробілом)</option>
+                      <option value="_">{isEn ? '_ (underscore)' : '_ (підкреслення)'}</option>
+                      <option value="-">{isEn ? '- (hyphen)' : '- (дефіс)'}</option>
+                      <option value=" ">{isEn ? 'space' : 'пробіл'}</option>
+                      <option value=". ">{isEn ? '. (dot + space)' : '. (крапка з пробілом)'}</option>
                     </select>
                   </div>
                 </div>
@@ -1242,10 +1299,12 @@ export function MassFolderCreator({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display text-sm font-semibold text-[var(--fc-text)]">
-                    3. Вибір диска Windows та цільового шляху
+                    {isEn ? '3. Windows Drive & Target Path' : '3. Вибір диска Windows та цільового шляху'}
                   </h2>
                   <p className="text-xs text-[var(--fc-subtle)]">
-                    Оберіть локальний диск або підключіть реальну теку на комп&apos;ютері
+                    {isEn
+                      ? 'Choose a local drive or connect a real folder on your computer'
+                      : "Оберіть локальний диск або підключіть реальну теку на комп'ютері"}
                   </p>
                 </div>
 
@@ -1256,7 +1315,11 @@ export function MassFolderCreator({
                 >
                   <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>
-                    {localDirHandle ? `Обрано: ${localDirHandle.name}` : 'Обрати папку на диску...'}
+                    {localDirHandle
+                      ? `${isEn ? 'Selected:' : 'Обрано:'} ${localDirHandle.name}`
+                      : isEn
+                      ? 'Choose folder on drive...'
+                      : 'Обрати папку на диску...'}
                   </span>
                 </button>
               </div>
@@ -1264,7 +1327,9 @@ export function MassFolderCreator({
               {/* Drive Letter Grid + Base Subpath */}
               <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-3 items-end">
                 <div>
-                  <span className="block text-xs text-[var(--fc-muted)] mb-1.5">Диск Windows</span>
+                  <span className="block text-xs text-[var(--fc-muted)] mb-1.5">
+                    {isEn ? 'Windows Drive' : 'Диск Windows'}
+                  </span>
                   <div className="flex items-center gap-1 flex-wrap">
                     {COMMON_DRIVES.map((drv) => {
                       const active = driveLetter.toUpperCase() === drv;
@@ -1292,8 +1357,8 @@ export function MassFolderCreator({
                       onChange={(e) =>
                         setDriveLetter(e.target.value.toUpperCase().replace(/[^A-Z]/g, '') || 'D')
                       }
-                      aria-label="Власна літера диска"
-                      title="Власна літера диска (A-Z)"
+                      aria-label={isEn ? 'Custom drive letter' : 'Власна літера диска'}
+                      title={isEn ? 'Custom drive letter (A-Z)' : 'Власна літера диска (A-Z)'}
                       className="w-10 py-1.5 text-center text-xs font-mono font-semibold uppercase bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-accent)] focus:outline-none"
                     />
                   </div>
@@ -1304,23 +1369,27 @@ export function MassFolderCreator({
                     htmlFor="win-subpath"
                     className="block text-xs text-[var(--fc-muted)] mb-1.5"
                   >
-                    Тека призначення на диску (необов&apos;язково)
+                    {isEn ? 'Target folder path on drive (optional)' : "Тека призначення на диску (необов'язково)"}
                   </label>
                   <input
                     id="win-subpath"
                     type="text"
                     value={subPath}
                     onChange={(e) => setSubPath(e.target.value)}
-                    placeholder="Напр.: Projects\2026 або Work\Clients"
+                    placeholder={isEn ? 'e.g. Projects\\2026 or Work\\Clients' : 'Напр.: Projects\\2026 або Work\\Clients'}
                     className="w-full px-3 py-1.5 text-sm font-mono bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] placeholder:text-[var(--fc-placeholder)] focus:outline-none"
                   />
                 </div>
               </div>
 
               <div className="px-3 py-2 bg-[var(--fc-well)] border border-[var(--fc-border)] rounded flex items-center justify-between gap-2 text-xs">
-                <span className="text-[var(--fc-subtle)] shrink-0">Цільовий шлях:</span>
+                <span className="text-[var(--fc-subtle)] shrink-0">
+                  {isEn ? 'Target path:' : 'Цільовий шлях:'}
+                </span>
                 <code className="font-mono text-[var(--fc-accent)] truncate">
-                  {localDirHandle ? `[Локальна тека] ${localDirHandle.name}\\` : `${fullBasePath}\\`}
+                  {localDirHandle
+                    ? `[${isEn ? 'Local folder' : 'Локальна тека'}] ${localDirHandle.name}\\`
+                    : `${fullBasePath}\\`}
                 </code>
               </div>
             </div>
@@ -1328,14 +1397,20 @@ export function MassFolderCreator({
             {/* Editable Preview Header */}
             <div className="px-4 py-2.5 border-b border-[var(--fc-border)] bg-[var(--fc-subpanel)] flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fc-muted)] tabular-nums">
-                <span className="font-semibold text-[var(--fc-text)]">Попередній перегляд</span>
+                <span className="font-semibold text-[var(--fc-text)]">
+                  {isEn ? 'Preview' : 'Попередній перегляд'}
+                </span>
                 <span aria-hidden="true">·</span>
-                <span>{activeFolderNames.length} папок</span>
+                <span>
+                  {activeFolderNames.length} {isEn ? 'folders' : 'папок'}
+                </span>
                 {hasTokenColumns && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="text-[var(--fc-accent)]">
-                      Перетягуйте стовпці мишкою для зміни порядку
+                      {isEn
+                        ? 'Drag columns with cursor to reorder'
+                        : 'Перетягуйте стовпці мишкою для зміни порядку'}
                     </span>
                   </>
                 )}
@@ -1344,7 +1419,9 @@ export function MassFolderCreator({
                     <span aria-hidden="true">·</span>
                     <span className="text-amber-500 inline-flex items-center gap-1">
                       <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
-                      {invalidCount} назв містять спецсимволи Windows (будуть очищені)
+                      {isEn
+                        ? `${invalidCount} names contain special Windows characters (will be cleaned)`
+                        : `${invalidCount} назв містять спецсимволи Windows (будуть очищені)`}
                     </span>
                   </>
                 )}
@@ -1360,8 +1437,8 @@ export function MassFolderCreator({
                     type="text"
                     value={previewSearch}
                     onChange={(e) => setPreviewSearch(e.target.value)}
-                    placeholder="Пошук у перегляді..."
-                    aria-label="Пошук у попередньому перегляді"
+                    placeholder={isEn ? 'Search preview...' : 'Пошук у перегляді...'}
+                    aria-label={isEn ? 'Search preview' : 'Пошук у попередньому перегляді'}
                     className="w-36 sm:w-44 pl-8 pr-2.5 py-1 text-xs bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] placeholder:text-[var(--fc-placeholder)] focus:outline-none"
                   />
                 </div>
@@ -1370,11 +1447,11 @@ export function MassFolderCreator({
                   <button
                     type="button"
                     onClick={handleResetManualEdits}
-                    title="Скинути ручні редагування назв"
+                    title={isEn ? 'Reset manual name edits' : 'Скинути ручні редагування назв'}
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--fc-muted)] hover:text-[var(--fc-text)] bg-[var(--fc-surface)] hover:bg-[var(--fc-surface-hover)] rounded transition-colors whitespace-nowrap shrink-0"
                   >
                     <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                    <span>Скинути</span>
+                    <span>{isEn ? 'Reset' : 'Скинути'}</span>
                   </button>
                 )}
 
@@ -1384,7 +1461,7 @@ export function MassFolderCreator({
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--fc-accent)] bg-[var(--fc-surface)] hover:bg-[var(--fc-surface-hover)] rounded transition-colors whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Додати</span>
+                  <span>{isEn ? 'Add' : 'Додати'}</span>
                 </button>
               </div>
             </div>
@@ -1395,7 +1472,11 @@ export function MassFolderCreator({
                 <div className="p-10 text-center space-y-2">
                   <p className="text-sm text-[var(--fc-muted)]">
                     {previewRows.length === 0
-                      ? 'Немає папок для створення. Вставте назви у поле зліва.'
+                      ? isEn
+                        ? 'No folders to create. Paste folder names on the left.'
+                        : 'Немає папок для створення. Вставте назви у поле зліва.'
+                      : isEn
+                      ? 'No folders match the search query.'
                       : 'Жодна папка не відповідає пошуковому запиту.'}
                   </p>
                 </div>
@@ -1412,9 +1493,11 @@ export function MassFolderCreator({
                         const cfg = isFolder ? null : layersById[segId];
                         const isDragging = draggingSegId === segId;
                         const label = isFolder
-                          ? 'Назва папки'
+                          ? isEn
+                            ? 'Folder name'
+                            : 'Назва папки'
                           : cfg
-                          ? getLayerColumnLabel(cfg)
+                          ? getLayerColumnLabel(cfg, language)
                           : '';
 
                         return (
@@ -1431,7 +1514,9 @@ export function MassFolderCreator({
                             }}
                             title={
                               hasTokenColumns
-                                ? 'Перетягніть мишкою, щоб змінити порядок стовпця'
+                                ? isEn
+                                  ? 'Drag column to change order'
+                                  : 'Перетягніть мишкою, щоб змінити порядок стовпця'
                                 : undefined
                             }
                             className={`px-2 py-2 border-l border-[var(--fc-border)]/60 select-none whitespace-nowrap transition-colors ${
@@ -1456,8 +1541,8 @@ export function MassFolderCreator({
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveSegment(segId)}
-                                  title="Прибрати стовпець"
-                                  aria-label={`Прибрати стовпець ${label}`}
+                                  title={isEn ? 'Remove column' : 'Прибрати стовпець'}
+                                  aria-label={`${isEn ? 'Remove column' : 'Прибрати стовпець'} ${label}`}
                                   className="ml-0.5 p-0.5 text-[var(--fc-subtle)] hover:text-red-500 rounded transition-colors"
                                 >
                                   <X className="w-3 h-3" aria-hidden="true" />
@@ -1468,9 +1553,9 @@ export function MassFolderCreator({
                         );
                       })}
                       <th className="px-3 py-2 border-l border-[var(--fc-border)]/60 select-none whitespace-nowrap">
-                        Повний шлях на диску
+                        {isEn ? 'Full path on drive' : 'Повний шлях на диску'}
                       </th>
-                      <th className="w-16 px-2 py-2 text-right select-none" aria-label="Дії" />
+                      <th className="w-16 px-2 py-2 text-right select-none" aria-label={isEn ? 'Actions' : 'Дії'} />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--fc-border)]/40">
@@ -1508,7 +1593,7 @@ export function MassFolderCreator({
                                       type="text"
                                       value={row.folderName}
                                       onChange={(e) => handleRowNameChange(row, e.target.value)}
-                                      aria-label={`Редагувати назву папки ${displayIdx + 1}`}
+                                      aria-label={`${isEn ? 'Edit folder name' : 'Редагувати назву папки'} ${displayIdx + 1}`}
                                       className="w-full min-w-[120px] px-1.5 py-1 text-xs font-mono bg-transparent hover:bg-[var(--fc-well)] focus:bg-[var(--fc-well)] border border-transparent hover:border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none transition-colors"
                                     />
                                   </div>
@@ -1559,7 +1644,7 @@ export function MassFolderCreator({
                                       return copy;
                                     })
                                   }
-                                  title="Повернути автоматичну назву"
+                                  title={isEn ? 'Restore automatic name' : 'Повернути автоматичну назву'}
                                   className="p-1 text-[var(--fc-accent)] hover:bg-[var(--fc-surface-hover)] rounded transition-colors"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1568,8 +1653,8 @@ export function MassFolderCreator({
                               <button
                                 type="button"
                                 onClick={() => handleRowRemove(row)}
-                                title="Вилучити папку зі списку"
-                                aria-label={`Вилучити ${row.finalName}`}
+                                title={isEn ? 'Remove folder from list' : 'Вилучити папку зі списку'}
+                                aria-label={`${isEn ? 'Remove' : 'Вилучити'} ${row.finalName}`}
                                 className="p-1 text-[var(--fc-subtle)] hover:text-red-500 hover:bg-[var(--fc-surface-hover)] rounded transition-colors"
                               >
                                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1599,7 +1684,7 @@ export function MassFolderCreator({
                     htmlFor="create-method-select"
                     className="block text-xs text-[var(--fc-muted)]"
                   >
-                    Спосіб створення масиву папок
+                    {isEn ? 'Folder creation method' : 'Спосіб створення масиву папок'}
                   </label>
                   <select
                     id="create-method-select"
@@ -1608,16 +1693,22 @@ export function MassFolderCreator({
                     className="w-full sm:max-w-xs px-3 py-2 text-xs font-medium bg-[var(--fc-well)] border border-[var(--fc-border)] focus:border-[var(--fc-accent)] rounded text-[var(--fc-text)] focus:outline-none"
                   >
                     <option value="bat">
-                      Windows .BAT скрипт (створить на диску {driveLetter}:\)
+                      {isEn
+                        ? `Windows .BAT script (creates on drive ${driveLetter}:\\)`
+                        : `Windows .BAT скрипт (створить на диску ${driveLetter}:\\)`}
                     </option>
                     <option value="disk">
-                      Прямо на диск через діалог браузера
+                      {isEn
+                        ? 'Directly on disk via browser dialog'
+                        : 'Прямо на диск через діалог браузера'}
                     </option>
                     <option value="ps1">
-                      PowerShell .PS1 скрипт (для диска {driveLetter}:\)
+                      {isEn
+                        ? `PowerShell .PS1 script (for drive ${driveLetter}:\\)`
+                        : `PowerShell .PS1 скрипт (для диска ${driveLetter}:\\)`}
                     </option>
                     <option value="zip">
-                      Архів .ZIP з усіма папками
+                      {isEn ? '.ZIP archive with all folders' : 'Архів .ZIP з усіма папками'}
                     </option>
                   </select>
                 </div>
@@ -1627,18 +1718,18 @@ export function MassFolderCreator({
                     type="button"
                     onClick={handleCopyOneLine}
                     disabled={activeFolderNames.length === 0}
-                    title="Копіювати однорядкову команду mkdir для CMD"
+                    title={isEn ? 'Copy one-line CMD mkdir command' : 'Копіювати однорядкову команду mkdir для CMD'}
                     className="inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-medium text-[var(--fc-muted)] hover:text-[var(--fc-text)] bg-[var(--fc-surface)] hover:bg-[var(--fc-surface-hover)] border border-[var(--fc-border)] disabled:opacity-40 rounded transition-colors whitespace-nowrap shrink-0"
                   >
                     {copiedCmd ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-[#5BA32B]" aria-hidden="true" />
-                        <span>Скопійовано</span>
+                        <span>{isEn ? 'Copied' : 'Скопійовано'}</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Копіювати CMD</span>
+                        <span>{isEn ? 'Copy CMD' : 'Копіювати CMD'}</span>
                       </>
                     )}
                   </button>
@@ -1653,8 +1744,10 @@ export function MassFolderCreator({
                     <FolderPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>
                       {isCreating
-                        ? 'Створення...'
-                        : `Створити (${activeFolderNames.length})`}
+                        ? isEn
+                          ? 'Creating...'
+                          : 'Створення...'
+                        : `${isEn ? 'Create' : 'Створити'} (${activeFolderNames.length})`}
                     </span>
                   </button>
                 </div>
@@ -1697,7 +1790,11 @@ export function MassFolderCreator({
                   <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>
                     {showScriptPreview
-                      ? 'Сховати згенерований Windows-скрипт'
+                      ? isEn
+                        ? 'Hide generated Windows script'
+                        : 'Сховати згенерований Windows-скрипт'
+                      : isEn
+                      ? 'Show generated Windows script'
                       : 'Показати згенерований Windows-скрипт'}
                   </span>
                   {showScriptPreview ? (
@@ -1728,12 +1825,20 @@ export function MassFolderCreator({
           <div className="flex items-center gap-2">
             <Info className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--fc-accent)' }} aria-hidden="true" />
             <span>
-              Для миттєвого створення на вибраному диску Windows (<code className="font-mono" style={{ color: 'var(--fc-accent)' }}>{driveLetter}:\</code>) натисніть <strong className="text-[var(--fc-text)]">Створити</strong> та запустіть <code className="font-mono" style={{ color: 'var(--fc-accent)' }}>.bat</code> або завантажте{' '}
+              {isEn ? (
+                <>
+                  To create instantly on your selected Windows drive (<code className="font-mono" style={{ color: 'var(--fc-accent)' }}>{driveLetter}:\</code>), click <strong className="text-[var(--fc-text)]">Create</strong> and run <code className="font-mono" style={{ color: 'var(--fc-accent)' }}>.bat</code>, or download{' '}
+                </>
+              ) : (
+                <>
+                  Для миттєвого створення на вибраному диску Windows (<code className="font-mono" style={{ color: 'var(--fc-accent)' }}>{driveLetter}:\</code>) натисніть <strong className="text-[var(--fc-text)]">Створити</strong> та запустіть <code className="font-mono" style={{ color: 'var(--fc-accent)' }}>.bat</code> або завантажте{' '}
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   downloadDirectPortableExe();
-                  onNotify('Завантажено перевірений FolderCreator.exe');
+                  onNotify(isEn ? 'Downloaded verified FolderCreator.exe' : 'Завантажено перевірений FolderCreator.exe');
                 }}
                 style={{ color: 'var(--fc-create-btn)' }}
                 className="font-mono hover:underline font-semibold"

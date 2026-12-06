@@ -19,8 +19,8 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define APP_VERSION             L"1.0.16"
-#define APP_LAST_UPDATED        L"06.12.2026, 01:12"
+#define APP_VERSION             L"1.0.17"
+#define APP_LAST_UPDATED        L"06.12.2026, 01:22"
 #define APP_DEVELOPER           L"Developed by Artem Leonidovych"
 #define OFFICIAL_GH_REPO        L"ArtemLeonidovich/Folder-CREATTOR"
 #define SHARED_APP_HOST         L"ais-pre-jffvusxiawrt6tpswe5lg4-683879644881.europe-west1.run.app"
@@ -54,11 +54,14 @@ static COLORREF g_colText       = RGB(243, 244, 246);
 static COLORREF g_colMuted      = RGB(172, 178, 184);
 
 static int g_uiScale = 100; // 85, 100, 115, 130
+static int g_lang = 0;      // 0 = UA, 1 = EN
 static bool g_autoUpdate = true;
 static wchar_t g_iniPath[MAX_PATH] = L"";
 static HBITMAP g_bmpLogoSm = NULL;
 static HBITMAP g_bmpLogoCard = NULL;
 static HWND s_hwndSettings = NULL;
+
+#define LSTR(uk, en) (g_lang == 1 ? (en) : (uk))
 
 #define IDT_BRAND_HOLD 10
 #define IDT_BRAND_ANIM 11
@@ -68,6 +71,8 @@ static int g_brandPhase = 0;    // 0 = idle, 1 = fading out, 2 = fading in
 
 // Control IDs
 enum {
+    IDC_BTN_LANG_UK = 88,
+    IDC_BTN_LANG_EN = 89,
     IDC_BTN_SETTINGS = 90,
 
     IDC_CMB_DELIM = 101,
@@ -155,8 +160,8 @@ static HBRUSH g_brRightPanel = NULL;
 static HBRUSH g_brWell = NULL;
 static HBRUSH g_brBorder = NULL;
 
-// Top Bar Button
-static HWND g_btnSettings;
+// Top Bar Buttons
+static HWND g_btnLangUk, g_btnLangEn, g_btnSettings;
 
 // Left controls
 static HWND g_lblLeftHdr, g_cmbDelim, g_btnSampleList, g_btnSampleComma, g_btnClear, g_editInput;
@@ -213,6 +218,7 @@ static void layout_controls(int W, int H);
 static void rebuild_fonts_and_brushes(void);
 static void apply_fonts_to_all(void);
 static void rebuild_preview(void);
+static void apply_language_to_ui(void);
 
 static int sc(int px) {
     return (px * g_uiScale + 50) / 100;
@@ -320,6 +326,8 @@ static void save_ini_settings(void) {
     WritePrivateProfileStringW(L"Settings", L"ThemeMode", buf, g_iniPath);
     _snwprintf(buf, 63, L"%d", g_uiScale);
     WritePrivateProfileStringW(L"Settings", L"Scale", buf, g_iniPath);
+    _snwprintf(buf, 63, L"%d", g_lang);
+    WritePrivateProfileStringW(L"Settings", L"Language", buf, g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"AutoUpdate", g_autoUpdate ? L"1" : L"0", g_iniPath);
 
     struct { const wchar_t *k; COLORREF c; } cols[] = {
@@ -349,6 +357,9 @@ static void load_ini_settings(void) {
 
     int s = GetPrivateProfileIntW(L"Settings", L"Scale", 100, g_iniPath);
     if (s >= 80 && s <= 150) g_uiScale = s;
+
+    int lang = GetPrivateProfileIntW(L"Settings", L"Language", 0, g_iniPath);
+    g_lang = (lang == 1) ? 1 : 0;
 
     g_autoUpdate = GetPrivateProfileIntW(L"Settings", L"AutoUpdate", 1, g_iniPath) != 0;
 
@@ -475,7 +486,7 @@ static bool is_reserved_win_name(const wchar_t *seg) {
 static void sanitize_relative_path(const wchar_t *input, wchar_t *out, size_t outCap) {
     out[0] = L'\0';
     if (!input || !*input) {
-        wcsncpy(out, L"Нова_папка", outCap - 1);
+        wcsncpy(out, LSTR(L"Нова_папка", L"New_Folder"), outCap - 1);
         out[outCap - 1] = L'\0';
         return;
     }
@@ -527,7 +538,7 @@ static void sanitize_relative_path(const wchar_t *input, wchar_t *out, size_t ou
 
     free(copy);
     if (wcslen(out) == 0) {
-        wcsncpy(out, L"Нова_папка", outCap - 1);
+        wcsncpy(out, LSTR(L"Нова_папка", L"New_Folder"), outCap - 1);
         out[outCap - 1] = L'\0';
     }
 }
@@ -640,14 +651,14 @@ static void format_layer_token(const NumLayer *L, int index, wchar_t *out, size_
     }
 
     if (L->mode == 2) {
-        const wchar_t *label = wcslen(L->word) > 0 ? L->word : L"Етап";
+        const wchar_t *label = wcslen(L->word) > 0 ? L->word : LSTR(L"Етап", L"Stage");
         wcsncpy(out, label, outCap - 1);
         out[outCap - 1] = L'\0';
         return;
     }
 
     if (L->mode == 3) {
-        const wchar_t *label = wcslen(L->word) > 0 ? L->word : L"Етап";
+        const wchar_t *label = wcslen(L->word) > 0 ? L->word : LSTR(L"Етап", L"Stage");
         _snwprintf(out, outCap - 1, L"%ls %ls", label, numBuf);
         out[outCap - 1] = L'\0';
         return;
@@ -699,20 +710,20 @@ static void get_layer_col_title(const NumLayer *L, wchar_t *out, size_t outCap) 
     if (L->mode == 1) {
         wchar_t tok[64];
         format_layer_token(L, 0, tok, 64);
-        _snwprintf(out, outCap - 1, L"Число (%ls)", tok);
+        _snwprintf(out, outCap - 1, LSTR(L"Число (%ls)", L"Num (%ls)"), tok);
     } else if (L->mode == 2) {
-        const wchar_t *w = wcslen(L->word) > 0 ? L->word : L"Етап";
-        _snwprintf(out, outCap - 1, L"Слово: %.14ls", w);
+        const wchar_t *w = wcslen(L->word) > 0 ? L->word : LSTR(L"Етап", L"Stage");
+        _snwprintf(out, outCap - 1, LSTR(L"Слово: %.14ls", L"Word: %.14ls"), w);
     } else if (L->mode == 3) {
         wchar_t tok[64];
         format_layer_token(L, 0, tok, 64);
         _snwprintf(out, outCap - 1, L"%.18ls", tok);
     } else if (L->mode == 4) {
-        wcsncpy(out, L"Слова", outCap - 1);
+        wcsncpy(out, LSTR(L"Слова", L"Words"), outCap - 1);
     } else if (L->mode == 5) {
-        wcsncpy(out, L"Літери (A)", outCap - 1);
+        wcsncpy(out, LSTR(L"Літери (A)", L"Letters (A)"), outCap - 1);
     } else if (L->mode == 6) {
-        wcsncpy(out, L"Літери (А)", outCap - 1);
+        wcsncpy(out, LSTR(L"Літери (А)", L"Letters (А)"), outCap - 1);
     }
     out[outCap - 1] = L'\0';
 }
@@ -754,14 +765,15 @@ static void sync_seg_order_with_draft(bool draftActive, int draftPos) {
 
 static void refresh_layers_combo(void) {
     if (!g_cmbLayers) return;
+    int prevSel = (int)SendMessageW(g_cmbLayers, CB_GETCURSEL, 0, 0);
     SendMessageW(g_cmbLayers, CB_RESETCONTENT, 0, 0);
     wchar_t lbl[64];
-    _snwprintf(lbl, 63, L"Шари (%d):", g_layerCount);
+    _snwprintf(lbl, 63, LSTR(L"Шари (%d):", L"Layers (%d):"), g_layerCount);
     lbl[63] = L'\0';
     SetWindowTextW(g_lblLayers, lbl);
 
     if (g_layerCount == 0) {
-        SendMessageW(g_cmbLayers, CB_ADDSTRING, 0, (LPARAM)L"(немає доданих шарів)");
+        SendMessageW(g_cmbLayers, CB_ADDSTRING, 0, (LPARAM)LSTR(L"(немає доданих шарів)", L"(no layers added)"));
         SendMessageW(g_cmbLayers, CB_SETCURSEL, 0, 0);
         EnableWindow(g_cmbLayers, FALSE);
         EnableWindow(g_btnDelLayer, FALSE);
@@ -773,7 +785,8 @@ static void refresh_layers_combo(void) {
             itemTxt[79] = L'\0';
             SendMessageW(g_cmbLayers, CB_ADDSTRING, 0, (LPARAM)itemTxt);
         }
-        SendMessageW(g_cmbLayers, CB_SETCURSEL, g_layerCount - 1, 0);
+        int nextSel = (prevSel >= 0 && prevSel < g_layerCount) ? prevSel : (g_layerCount - 1);
+        SendMessageW(g_cmbLayers, CB_SETCURSEL, nextSel, 0);
         EnableWindow(g_cmbLayers, TRUE);
         EnableWindow(g_btnDelLayer, TRUE);
     }
@@ -940,7 +953,9 @@ static void ensure_listview_columns(const NumLayer *draft) {
     ListView_InsertColumn(g_listPreview, 0, &col);
 
     for (int i = 0; i < g_segOrderCount; i++) {
-        wchar_t title[64] = L"Назва папки";
+        wchar_t title[64];
+        wcsncpy(title, LSTR(L"Назва папки", L"Folder name"), 63);
+        title[63] = L'\0';
         if (g_segOrder[i] != SEG_FOLDER) {
             const NumLayer *L = find_layer_by_id(g_segOrder[i], draft);
             get_layer_col_title(L, title, 64);
@@ -950,7 +965,7 @@ static void ensure_listview_columns(const NumLayer *draft) {
         ListView_InsertColumn(g_listPreview, i + 1, &col);
     }
 
-    col.pszText = L"Повний шлях на диску";
+    col.pszText = (LPWSTR)LSTR(L"Повний шлях на диску", L"Full path on drive");
     col.cx = sc(280);
     ListView_InsertColumn(g_listPreview, g_segOrderCount + 1, &col);
 
@@ -968,15 +983,17 @@ static void update_target_path_label(void) {
     wchar_t base[512];
     get_base_path(base, 512);
     wchar_t label[600];
-    _snwprintf(label, 599, L"Цільовий шлях: %ls%ls", base, base[wcslen(base) - 1] == L'\\' ? L"" : L"\\");
+    _snwprintf(label, 599, LSTR(L"Цільовий шлях: %ls%ls", L"Target path: %ls%ls"),
+               base, base[wcslen(base) - 1] == L'\\' ? L"" : L"\\");
     SetWindowTextW(g_lblTargetPath, label);
 
     NumLayer draft;
     read_draft_layer(&draft);
     wchar_t ex1[256], ex2[256], hint[540];
-    compose_folder_name(L"Папка", 0, &draft, ex1, 256);
-    compose_folder_name(L"Папка", 1, &draft, ex2, 256);
-    _snwprintf(hint, 539, L"Приклад: %ls  ·  %ls", ex1, ex2);
+    const wchar_t *sampleFolder = LSTR(L"Папка", L"Folder");
+    compose_folder_name(sampleFolder, 0, &draft, ex1, 256);
+    compose_folder_name(sampleFolder, 1, &draft, ex2, 256);
+    _snwprintf(hint, 539, LSTR(L"Приклад: %ls  ·  %ls", L"Example: %ls  ·  %ls"), ex1, ex2);
     hint[539] = L'\0';
     SetWindowTextW(g_lblNumPreview, hint);
 }
@@ -1143,12 +1160,12 @@ static void rebuild_preview(void) {
     }
 
     wchar_t btnText[64];
-    _snwprintf(btnText, 63, L"Створити (%d)", g_rowCount);
+    _snwprintf(btnText, 63, LSTR(L"Створити (%d)", L"Create (%d)"), g_rowCount);
     btnText[63] = L'\0';
     SetWindowTextW(g_btnCreate, btnText);
 
     wchar_t statusText[128];
-    _snwprintf(statusText, 127, L"Готово до створення: %d папок", g_rowCount);
+    _snwprintf(statusText, 127, LSTR(L"Готово до створення: %d папок", L"Ready to create: %d folders"), g_rowCount);
     statusText[127] = L'\0';
     SetWindowTextW(g_lblStatus, statusText);
 
@@ -1157,6 +1174,13 @@ static void rebuild_preview(void) {
 }
 
 static void populate_windows_drives(void) {
+    int prevSel = (int)SendMessageW(g_cmbDrive, CB_GETCURSEL, 0, 0);
+    wchar_t prevRoot[8] = L"";
+    if (prevSel >= 0 && prevSel < g_driveCount) {
+        wcsncpy(prevRoot, g_driveRoots[prevSel], 7);
+        prevRoot[7] = L'\0';
+    }
+
     SendMessageW(g_cmbDrive, CB_RESETCONTENT, 0, 0);
     g_driveCount = 0;
 
@@ -1168,11 +1192,11 @@ static void populate_windows_drives(void) {
         wchar_t *p = buf;
         while (*p && g_driveCount < 32) {
             UINT type = GetDriveTypeW(p);
-            const wchar_t *typeLabel = L"Диск";
-            if (type == DRIVE_FIXED) typeLabel = L"Локальний";
-            else if (type == DRIVE_REMOVABLE) typeLabel = L"Знімний";
-            else if (type == DRIVE_REMOTE) typeLabel = L"Мережевий";
-            else if (type == DRIVE_CDROM) typeLabel = L"Оптичний";
+            const wchar_t *typeLabel = LSTR(L"Диск", L"Drive");
+            if (type == DRIVE_FIXED) typeLabel = LSTR(L"Локальний", L"Local");
+            else if (type == DRIVE_REMOVABLE) typeLabel = LSTR(L"Знімний", L"Removable");
+            else if (type == DRIVE_REMOTE) typeLabel = LSTR(L"Мережевий", L"Network");
+            else if (type == DRIVE_CDROM) typeLabel = LSTR(L"Оптичний", L"Optical");
 
             wcsncpy(g_driveRoots[g_driveCount], p, 7);
             g_driveRoots[g_driveCount][7] = L'\0';
@@ -1181,7 +1205,9 @@ static void populate_windows_drives(void) {
             _snwprintf(label, 63, L"%ls (%ls)", p, typeLabel);
             SendMessageW(g_cmbDrive, CB_ADDSTRING, 0, (LPARAM)label);
 
-            if (towupper(p[0]) == L'D' && type == DRIVE_FIXED) {
+            if (prevRoot[0] && _wcsicmp(p, prevRoot) == 0) {
+                preferredIdx = g_driveCount;
+            } else if (!prevRoot[0] && towupper(p[0]) == L'D' && type == DRIVE_FIXED) {
                 preferredIdx = g_driveCount;
             }
             g_driveCount++;
@@ -1192,7 +1218,7 @@ static void populate_windows_drives(void) {
     if (g_driveCount == 0) {
         wcscpy(g_driveRoots[0], L"C:\\");
         g_driveCount = 1;
-        SendMessageW(g_cmbDrive, CB_ADDSTRING, 0, (LPARAM)L"C:\\ (Локальний)");
+        SendMessageW(g_cmbDrive, CB_ADDSTRING, 0, (LPARAM)LSTR(L"C:\\ (Локальний)", L"C:\\ (Local)"));
     }
     SendMessageW(g_cmbDrive, CB_SETCURSEL, preferredIdx, 0);
 }
@@ -1205,7 +1231,9 @@ static bool create_dir_recursive(const wchar_t *fullPath) {
 static void on_browse_folder(void) {
     BROWSEINFOW bi = {0};
     bi.hwndOwner = g_hwndMain;
-    bi.lpszTitle = L"Оберіть папку на диску Windows, у якій буде створено масив папок:";
+    bi.lpszTitle = LSTR(
+        L"Оберіть папку на диску Windows, у якій буде створено масив папок:",
+        L"Select a Windows drive folder where the batch folders will be created:");
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
 
     PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
@@ -1231,7 +1259,9 @@ static void on_browse_folder(void) {
 
 static void on_create_folders(void) {
     if (g_rowCount == 0) {
-        MessageBoxW(g_hwndMain, L"Додайте хоча б одну папку до списку зліва.", L"FolderCreator", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(g_hwndMain,
+            LSTR(L"Додайте хоча б одну папку до списку зліва.", L"Add at least one folder to the list on the left."),
+            L"FolderCreator", MB_OK | MB_ICONINFORMATION);
         return;
     }
 
@@ -1240,7 +1270,10 @@ static void on_create_folders(void) {
     size_t baseLen = wcslen(base);
 
     if (!create_dir_recursive(base)) {
-        MessageBoxW(g_hwndMain, L"Не вдалося створити базову теку. Перевірте права доступу або обраний диск.", L"Помилка", MB_OK | MB_ICONERROR);
+        MessageBoxW(g_hwndMain,
+            LSTR(L"Не вдалося створити базову теку. Перевірте права доступу або обраний диск.",
+                 L"Failed to create target base folder. Check permissions or selected drive."),
+            LSTR(L"Помилка", L"Error"), MB_OK | MB_ICONERROR);
         return;
     }
 
@@ -1274,21 +1307,21 @@ static void on_create_folders(void) {
 
     wchar_t status[256];
     if (failed == 0) {
-        _snwprintf(status, 255, L"Успішно створено %d папок у %ls", created, base);
+        _snwprintf(status, 255, LSTR(L"Успішно створено %d папок у %ls", L"Successfully created %d folders in %ls"), created, base);
         status[255] = L'\0';
         SetWindowTextW(g_lblStatus, status);
         wchar_t msg[700];
-        _snwprintf(msg, 699, L"Успішно створено %d папок у:\n%ls", created, base);
+        _snwprintf(msg, 699, LSTR(L"Успішно створено %d папок у:\n%ls", L"Successfully created %d folders in:\n%ls"), created, base);
         msg[699] = L'\0';
-        MessageBoxW(g_hwndMain, msg, L"FolderCreator — Готово", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(g_hwndMain, msg, LSTR(L"FolderCreator — Готово", L"FolderCreator — Done"), MB_OK | MB_ICONINFORMATION);
     } else {
-        _snwprintf(status, 255, L"Створено %d папок, помилок: %d", created, failed);
+        _snwprintf(status, 255, LSTR(L"Створено %d папок, помилок: %d", L"Created %d folders, errors: %d"), created, failed);
         status[255] = L'\0';
         SetWindowTextW(g_lblStatus, status);
         wchar_t msg[700];
-        _snwprintf(msg, 699, L"Створено %d папок, але %d не вдалося створити.\nШлях: %ls", created, failed, base);
+        _snwprintf(msg, 699, LSTR(L"Створено %d папок, але %d не вдалося створити.\nШлях: %ls", L"Created %d folders, but %d failed.\nPath: %ls"), created, failed, base);
         msg[699] = L'\0';
-        MessageBoxW(g_hwndMain, msg, L"FolderCreator — Завершено з попередженнями", MB_OK | MB_ICONWARNING);
+        MessageBoxW(g_hwndMain, msg, LSTR(L"FolderCreator — Завершено з попередженнями", L"FolderCreator — Completed with warnings"), MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -1349,11 +1382,18 @@ static void layout_controls(int W, int H) {
     int margin = sc(12);
     int gap = sc(12);
 
-    // Top bar Settings button without version info
+    // Top bar Language Switcher (UA / EN with flags) + Settings button
     int btnH = sc(30);
     int btnY = (headerH - btnH) / 2;
     int setW = sc(124);
-    MoveWindow(g_btnSettings, W - margin - setW, btnY, setW, btnH, TRUE);
+    int langW = sc(54);
+    int langGap = sc(6);
+    int setX = W - margin - setW;
+    int enX = setX - sc(10) - langW;
+    int ukX = enX - langGap - langW;
+    MoveWindow(g_btnLangUk, ukX, btnY, langW, btnH, TRUE);
+    MoveWindow(g_btnLangEn, enX, btnY, langW, btnH, TRUE);
+    MoveWindow(g_btnSettings, setX, btnY, setW, btnH, TRUE);
 
     int leftW = (int)(W * 0.40);
     if (leftW < sc(350)) leftW = sc(350);
@@ -1470,20 +1510,94 @@ static void layout_controls(int W, int H) {
     MoveWindow(g_btnCreate, rx + rw - createW, botY + sc(2), createW, sc(36), TRUE);
 }
 
+static void draw_flag_ua(HDC hdc, int x, int y, int w, int h) {
+    int mid = y + h / 2;
+    RECT topRc = { x, y, x + w, mid };
+    RECT botRc = { x, mid, x + w, y + h };
+    HBRUSH brBlue = CreateSolidBrush(RGB(0, 87, 183));
+    HBRUSH brYellow = CreateSolidBrush(RGB(255, 215, 0));
+    FillRect(hdc, &topRc, brBlue);
+    FillRect(hdc, &botRc, brYellow);
+    DeleteObject(brBlue);
+    DeleteObject(brYellow);
+
+    RECT brdRc = { x, y, x + w, y + h };
+    HBRUSH brBrd = CreateSolidBrush(RGB(20, 24, 30));
+    FrameRect(hdc, &brdRc, brBrd);
+    DeleteObject(brBrd);
+}
+
+static void draw_flag_en(HDC hdc, int x, int y, int w, int h) {
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, x, y, x + w, y + h);
+
+    RECT bgRc = { x, y, x + w, y + h };
+    HBRUSH brNavy = CreateSolidBrush(RGB(1, 33, 105));
+    FillRect(hdc, &bgRc, brNavy);
+    DeleteObject(brNavy);
+
+    // Diagonal white saltire
+    HPEN penW = CreatePen(PS_SOLID, sc(2) > 1 ? sc(2) : 2, RGB(255, 255, 255));
+    HPEN oldPen = (HPEN)SelectObject(hdc, penW);
+    MoveToEx(hdc, x, y, NULL); LineTo(hdc, x + w, y + h);
+    MoveToEx(hdc, x + w - 1, y, NULL); LineTo(hdc, x - 1, y + h);
+    SelectObject(hdc, oldPen);
+    DeleteObject(penW);
+
+    // Diagonal red saltire
+    HPEN penR = CreatePen(PS_SOLID, 1, RGB(200, 16, 46));
+    oldPen = (HPEN)SelectObject(hdc, penR);
+    MoveToEx(hdc, x, y, NULL); LineTo(hdc, x + w, y + h);
+    MoveToEx(hdc, x + w - 1, y, NULL); LineTo(hdc, x - 1, y + h);
+    SelectObject(hdc, oldPen);
+    DeleteObject(penR);
+
+    // Center white cross
+    int cx = x + w / 2;
+    int cy = y + h / 2;
+    HBRUSH brWhite = CreateSolidBrush(RGB(255, 255, 255));
+    RECT wH = { x, cy - 2, x + w, cy + 2 };
+    RECT wV = { cx - 2, y, cx + 2, y + h };
+    FillRect(hdc, &wH, brWhite);
+    FillRect(hdc, &wV, brWhite);
+    DeleteObject(brWhite);
+
+    // Center red cross
+    HBRUSH brRed = CreateSolidBrush(RGB(200, 16, 46));
+    RECT rH = { x, cy - 1, x + w, cy + 1 };
+    RECT rV = { cx - 1, y, cx + 1, y + h };
+    FillRect(hdc, &rH, brRed);
+    FillRect(hdc, &rV, brRed);
+    DeleteObject(brRed);
+
+    RestoreDC(hdc, saved);
+
+    RECT brdRc = { x, y, x + w, y + h };
+    HBRUSH brBrd = CreateSolidBrush(RGB(20, 24, 30));
+    FrameRect(hdc, &brdRc, brBrd);
+    DeleteObject(brBrd);
+}
+
 static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
+    bool isLangUk = (dis->CtlID == IDC_BTN_LANG_UK);
+    bool isLangEn = (dis->CtlID == IDC_BTN_LANG_EN);
+    bool isLangBtn = (isLangUk || isLangEn);
+    bool isLangActive = (isLangUk && g_lang == 0) || (isLangEn && g_lang == 1);
+
     bool isCreate = (dis->CtlID == IDC_BTN_CREATE);
     bool isDisabled = (dis->itemState & ODS_DISABLED) != 0;
     bool isPressed = (dis->itemState & ODS_SELECTED) != 0;
 
-    COLORREF bg = isCreate ? g_colGreen : g_colSurface;
+    COLORREF bg = isCreate ? g_colGreen : (isLangBtn ? (isLangActive ? g_colSurface : g_colWell) : g_colSurface);
     if (isPressed) bg = isCreate ? (g_themeMode == 0 ? RGB(78, 142, 36) : RGB(13, 104, 48)) : g_colBorder;
     if (isDisabled) bg = (g_themeMode == 0) ? RGB(28, 38, 50) : RGB(229, 231, 235);
 
     COLORREF fg = isCreate ? RGB(255, 255, 255) : g_colCyan;
-    if (dis->CtlID == IDC_BTN_CLEAR || dis->CtlID == IDC_BTN_RESET_EDITS || dis->CtlID == IDC_BTN_DEL_ROW) {
+    if (isLangBtn) {
+        fg = isLangActive ? g_colCyan : g_colMuted;
+    } else if (dis->CtlID == IDC_BTN_CLEAR || dis->CtlID == IDC_BTN_RESET_EDITS || dis->CtlID == IDC_BTN_DEL_ROW) {
         fg = g_colMuted;
-    }
-    if (dis->CtlID == IDC_BTN_SETTINGS) {
+    } else if (dis->CtlID == IDC_BTN_SETTINGS) {
         fg = g_colText;
     }
     if (isDisabled) fg = (g_themeMode == 0) ? RGB(95, 105, 118) : RGB(148, 163, 184);
@@ -1492,7 +1606,8 @@ static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
     FillRect(dis->hDC, &dis->rcItem, hbr);
     DeleteObject(hbr);
 
-    HPEN pen = CreatePen(PS_SOLID, 1, isCreate ? g_colGreen : g_colBorder);
+    COLORREF brdCol = isCreate ? g_colGreen : ((isLangBtn && isLangActive) ? g_colCyan : g_colBorder);
+    HPEN pen = CreatePen(PS_SOLID, 1, brdCol);
     HPEN oldPen = (HPEN)SelectObject(dis->hDC, pen);
     HBRUSH oldBr = (HBRUSH)SelectObject(dis->hDC, GetStockObject(NULL_BRUSH));
     Rectangle(dis->hDC, dis->rcItem.left, dis->rcItem.top, dis->rcItem.right, dis->rcItem.bottom);
@@ -1505,9 +1620,26 @@ static void draw_steam_button(LPDRAWITEMSTRUCT dis) {
 
     SetBkMode(dis->hDC, TRANSPARENT);
     SetTextColor(dis->hDC, fg);
-    HFONT oldFont = (HFONT)SelectObject(dis->hDC, isCreate ? g_fontBold : g_fontUi);
-    DrawTextW(dis->hDC, text, -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(dis->hDC, oldFont);
+
+    if (isLangBtn) {
+        int fw = sc(16);
+        int fh = sc(11);
+        int fx = dis->rcItem.left + sc(6);
+        int fy = dis->rcItem.top + ((dis->rcItem.bottom - dis->rcItem.top) - fh) / 2;
+        if (isLangUk) {
+            draw_flag_ua(dis->hDC, fx, fy, fw, fh);
+        } else {
+            draw_flag_en(dis->hDC, fx, fy, fw, fh);
+        }
+        RECT txtRc = { fx + fw + sc(3), dis->rcItem.top, dis->rcItem.right - sc(4), dis->rcItem.bottom };
+        HFONT oldFont = (HFONT)SelectObject(dis->hDC, isLangActive ? g_fontBold : g_fontUi);
+        DrawTextW(dis->hDC, text, -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dis->hDC, oldFont);
+    } else {
+        HFONT oldFont = (HFONT)SelectObject(dis->hDC, isCreate ? g_fontBold : g_fontUi);
+        DrawTextW(dis->hDC, text, -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dis->hDC, oldFont);
+    }
 }
 
 static void enable_dark_titlebar(HWND hwnd, BOOL useDark) {
@@ -1557,7 +1689,7 @@ static void rebuild_fonts_and_brushes(void) {
 
 static void apply_fonts_to_all(void) {
     HWND uiCtls[] = {
-        g_btnSettings,
+        g_btnLangUk, g_btnLangEn, g_btnSettings,
         g_cmbDelim, g_btnSampleList, g_btnSampleComma, g_btnClear,
         g_lblNumMode, g_cmbNumMode, g_btnAddLayer, g_lblLayers, g_cmbLayers, g_btnDelLayer,
         g_lblStart, g_lblStep, g_lblDigits,
@@ -2403,10 +2535,14 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
         int cmp = compare_semver_w(cleanTag, APP_VERSION);
         if (cmp > 0) {
             if (outHasNewer) *outHasNewer = true;
-            _snwprintf(outStatus, outCap - 1, L"Знайдено нову версію: v%ls (поточна: v%ls)", cleanTag, APP_VERSION);
+            _snwprintf(outStatus, outCap - 1,
+                LSTR(L"Знайдено нову версію: v%ls (поточна: v%ls)", L"New version found: v%ls (current: v%ls)"),
+                cleanTag, APP_VERSION);
         } else {
             if (outHasNewer) *outHasNewer = false;
-            _snwprintf(outStatus, outCap - 1, L"У вас встановлена актуальна версія: v%ls", APP_VERSION);
+            _snwprintf(outStatus, outCap - 1,
+                LSTR(L"У вас встановлена актуальна версія: v%ls", L"You are running the latest version: v%ls"),
+                APP_VERSION);
         }
         outStatus[outCap - 1] = L'\0';
         return true;
@@ -2446,10 +2582,14 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
                 int cmp = compare_semver_w(cleanTag, APP_VERSION);
                 if (cmp > 0) {
                     if (outHasNewer) *outHasNewer = true;
-                    _snwprintf(outStatus, outCap - 1, L"Знайдено нову версію: v%ls (поточна: v%ls)", cleanTag, APP_VERSION);
+                    _snwprintf(outStatus, outCap - 1,
+                        LSTR(L"Знайдено нову версію: v%ls (поточна: v%ls)", L"New version found: v%ls (current: v%ls)"),
+                        cleanTag, APP_VERSION);
                 } else {
                     if (outHasNewer) *outHasNewer = false;
-                    _snwprintf(outStatus, outCap - 1, L"У вас встановлена актуальна версія: v%ls", APP_VERSION);
+                    _snwprintf(outStatus, outCap - 1,
+                        LSTR(L"У вас встановлена актуальна версія: v%ls", L"You are running the latest version: v%ls"),
+                        APP_VERSION);
                 }
                 outStatus[outCap - 1] = L'\0';
                 return true;
@@ -2462,16 +2602,21 @@ static bool check_github_release(wchar_t *outStatus, size_t outCap,
     outUrl[urlCap - 1] = L'\0';
 
     if (!anyNetworkOk) {
-        _snwprintf(outStatus, outCap - 1, L"Немає підключення до мережі. Перевірте інтернет або брандмауер.");
+        _snwprintf(outStatus, outCap - 1,
+            LSTR(L"Немає підключення до мережі. Перевірте інтернет або брандмауер.",
+                 L"No network connection. Check your internet or firewall."));
         outStatus[outCap - 1] = L'\0';
         return false;
     }
 
     if (anyRepoExists) {
-        _snwprintf(outStatus, outCap - 1, L"У вас актуальна версія: v%ls (нових релізів ще не опубліковано).", APP_VERSION);
+        _snwprintf(outStatus, outCap - 1,
+            LSTR(L"У вас актуальна версія: v%ls (нових релізів ще не опубліковано).",
+                 L"You are up to date: v%ls (no newer releases published yet)."), APP_VERSION);
     } else {
         _snwprintf(outStatus, outCap - 1,
-            L"Репозиторій %ls не знайдено або недоступний. Поточна: v%ls", OFFICIAL_GH_REPO, APP_VERSION);
+            LSTR(L"Репозиторій %ls не знайдено або недоступний. Поточна: v%ls",
+                 L"Repository %ls not found or unreachable. Current: v%ls"), OFFICIAL_GH_REPO, APP_VERSION);
     }
     outStatus[outCap - 1] = L'\0';
     return true;
@@ -2806,21 +2951,21 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             s_ifaceH = 0;
             s_updH = 0;
 
-            s_sc.btnAccIface = CreateWindowExW(0, L"BUTTON", L"Інтерфейс",
+            s_sc.btnAccIface = CreateWindowExW(0, L"BUTTON", LSTR(L"Інтерфейс", L"Interface"),
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 100, 34, hwnd, (HMENU)IDC_ACC_INTERFACE, hInst, NULL);
 
-            s_sc.lblScale = CreateWindowExW(0, L"STATIC", L"Масштаб інтерфейсу:", WS_CHILD,
+            s_sc.lblScale = CreateWindowExW(0, L"STATIC", LSTR(L"Масштаб інтерфейсу:", L"Interface scale:"), WS_CHILD,
                 0, 0, 200, 20, hwnd, NULL, hInst, NULL);
             SendMessageW(s_sc.lblScale, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
             s_sc.cmbScale = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 180, 150, hwnd, (HMENU)IDC_SET_SCALE, hInst, NULL);
             SendMessageW(s_sc.cmbScale, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
-            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)L"85% (Компактний)");
-            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)L"100% (Стандартний)");
-            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)L"115% (Збільшений)");
-            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)L"130% (Великий)");
+            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)LSTR(L"85% (Компактний)", L"85% (Compact)"));
+            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)LSTR(L"100% (Стандартний)", L"100% (Standard)"));
+            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)LSTR(L"115% (Збільшений)", L"115% (Large)"));
+            SendMessageW(s_sc.cmbScale, CB_ADDSTRING, 0, (LPARAM)LSTR(L"130% (Великий)", L"130% (Extra Large)"));
 
             int sel = 1;
             if (g_uiScale <= 90) sel = 0;
@@ -2828,73 +2973,75 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             else if (g_uiScale >= 110) sel = 2;
             SendMessageW(s_sc.cmbScale, CB_SETCURSEL, sel, 0);
 
-            s_sc.lblTheme = CreateWindowExW(0, L"STATIC", L"Тема оформлення:", WS_CHILD,
+            s_sc.lblTheme = CreateWindowExW(0, L"STATIC", LSTR(L"Тема оформлення:", L"Appearance theme:"), WS_CHILD,
                 0, 0, 200, 20, hwnd, NULL, hInst, NULL);
             SendMessageW(s_sc.lblTheme, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
             s_sc.cmbTheme = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 180, 150, hwnd, (HMENU)IDC_SET_THEME, hInst, NULL);
             SendMessageW(s_sc.cmbTheme, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
-            SendMessageW(s_sc.cmbTheme, CB_ADDSTRING, 0, (LPARAM)L"Темна (за замовч.)");
-            SendMessageW(s_sc.cmbTheme, CB_ADDSTRING, 0, (LPARAM)L"Світла");
-            SendMessageW(s_sc.cmbTheme, CB_ADDSTRING, 0, (LPARAM)L"Тема Windows");
+            SendMessageW(s_sc.cmbTheme, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Темна (за замовч.)", L"Dark (default)"));
+            SendMessageW(s_sc.cmbTheme, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Світла", L"Light"));
+            SendMessageW(s_sc.cmbTheme, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Тема Windows", L"Windows Theme"));
             SendMessageW(s_sc.cmbTheme, CB_SETCURSEL, (g_themeMode >= 0 && g_themeMode <= 2) ? g_themeMode : 0, 0);
 
-            s_sc.lblColHdr = CreateWindowExW(0, L"STATIC", L"Кольори окремих панелей:", WS_CHILD,
+            s_sc.lblColHdr = CreateWindowExW(0, L"STATIC", LSTR(L"Кольори окремих панелей:", L"Individual panel colors:"), WS_CHILD,
                 0, 0, 360, 18, hwnd, NULL, hInst, NULL);
             SendMessageW(s_sc.lblColHdr, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
             struct { int id; const wchar_t *name; } items[] = {
-                { IDC_SET_COL_SHELL,  L"Шапка інтерфейсу" },
-                { IDC_SET_COL_CANVAS, L"Основний фон вікна" },
-                { IDC_SET_COL_LEFT,   L"Ліва панель (список і кроки)" },
-                { IDC_SET_COL_RIGHT,  L"Права панель (диск і перегляд)" },
-                { IDC_SET_COL_WELL,   L"Поля вводу та список папок" },
-                { IDC_SET_COL_CYAN,   L"Акцентний колір" },
-                { IDC_SET_COL_GREEN,  L"Кнопка «Створити»" },
+                { IDC_SET_COL_SHELL,  LSTR(L"Шапка інтерфейсу", L"Header bar") },
+                { IDC_SET_COL_CANVAS, LSTR(L"Основний фон вікна", L"Main background") },
+                { IDC_SET_COL_LEFT,   LSTR(L"Ліва панель (список і кроки)", L"Left panel (list & steps)") },
+                { IDC_SET_COL_RIGHT,  LSTR(L"Права панель (диск і перегляд)", L"Right panel (drive & preview)") },
+                { IDC_SET_COL_WELL,   LSTR(L"Поля вводу та список папок", L"Input wells & folder list") },
+                { IDC_SET_COL_CYAN,   LSTR(L"Акцентний колір", L"Accent color") },
+                { IDC_SET_COL_GREEN,  LSTR(L"Кнопка «Створити»", L"\"Create\" button") },
             };
             for (int i = 0; i < 7; i++) {
                 s_sc.lblCols[i] = CreateWindowExW(0, L"STATIC", items[i].name, WS_CHILD,
                     0, 0, 230, 18, hwnd, NULL, hInst, NULL);
                 SendMessageW(s_sc.lblCols[i], WM_SETFONT, (WPARAM)g_fontUi, TRUE);
 
-                s_sc.btnCols[i] = CreateWindowExW(0, L"BUTTON", L"Обрати колір", WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
+                s_sc.btnCols[i] = CreateWindowExW(0, L"BUTTON", LSTR(L"Обрати колір", L"Pick color"), WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                     0, 0, 140, 26, hwnd, (HMENU)(INT_PTR)items[i].id, hInst, NULL);
             }
 
-            s_sc.btnReset = CreateWindowExW(0, L"BUTTON", L"Скинути вигляд", WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
+            s_sc.btnReset = CreateWindowExW(0, L"BUTTON", LSTR(L"Скинути вигляд", L"Reset appearance"), WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 190, 30, hwnd, (HMENU)IDC_SET_RESET, hInst, NULL);
 
-            // Accordion 2: Оновлення (NO repo selection field)
-            s_sc.btnAccUpd = CreateWindowExW(0, L"BUTTON", L"Оновлення",
+            // Accordion 2: Оновлення / Updates (NO repo selection field)
+            s_sc.btnAccUpd = CreateWindowExW(0, L"BUTTON", LSTR(L"Оновлення", L"Updates"),
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 100, 34, hwnd, (HMENU)IDC_ACC_UPDATE, hInst, NULL);
 
-            s_sc.chkAutoUpd = CreateWindowExW(0, L"BUTTON", L"Автоматичне оновлення (перевіряти при запуску)",
+            s_sc.chkAutoUpd = CreateWindowExW(0, L"BUTTON", LSTR(L"Автоматичне оновлення (перевіряти при запуску)", L"Auto-update (check on startup)"),
                 WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 380, 24, hwnd, (HMENU)IDC_SET_AUTO_UPD, hInst, NULL);
 
             s_sc.lblVerInfo = CreateWindowExW(0, L"STATIC",
-                L"Поточна версія: v" APP_VERSION L"  ·  Апдейт: " APP_LAST_UPDATED,
+                LSTR(L"Поточна версія: v" APP_VERSION L"  ·  Апдейт: " APP_LAST_UPDATED,
+                     L"Current version: v" APP_VERSION L"  ·  Updated: " APP_LAST_UPDATED),
                 WS_CHILD, 0, 0, 380, 18, hwnd, NULL, hInst, NULL);
             SendMessageW(s_sc.lblVerInfo, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
 
-            s_sc.btnUpdCheck = CreateWindowExW(0, L"BUTTON", L"Перевірити оновлення",
+            s_sc.btnUpdCheck = CreateWindowExW(0, L"BUTTON", LSTR(L"Перевірити оновлення", L"Check for updates"),
                 WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 195, 28, hwnd, (HMENU)IDC_UPD_CHECK, hInst, NULL);
 
-            s_sc.btnUpdApply = CreateWindowExW(0, L"BUTTON", L"Оновити",
+            s_sc.btnUpdApply = CreateWindowExW(0, L"BUTTON", LSTR(L"Оновити", L"Update"),
                 WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 180, 28, hwnd, (HMENU)IDC_UPD_APPLY, hInst, NULL);
 
             const wchar_t *initStatus = wcslen(g_startupUpdateBanner) > 0
                 ? g_startupUpdateBanner
-                : L"Натисніть кнопку вище, щоб перевірити наявність нової версії.";
+                : LSTR(L"Натисніть кнопку вище, щоб перевірити наявність нової версії.",
+                       L"Click the button above to check for a new version.");
             s_sc.lblUpdStatus = CreateWindowExW(0, L"STATIC", initStatus,
                 WS_CHILD, 0, 0, 380, 52, hwnd, (HMENU)IDC_UPD_STATUS, hInst, NULL);
             SendMessageW(s_sc.lblUpdStatus, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
 
-            s_sc.btnOk = CreateWindowExW(0, L"BUTTON", L"Готово",
+            s_sc.btnOk = CreateWindowExW(0, L"BUTTON", LSTR(L"Готово", L"Done"),
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
                 0, 0, 150, 32, hwnd, (HMENU)IDC_SET_OK, hInst, NULL);
 
@@ -2949,7 +3096,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 FrameRect(hdc, &rUpdBox, g_brBorder);
             }
 
-            // "Про програму" Card
+            // "Про програму / About" Card
             FillRect(hdc, &s_aboutCardRc, g_brWell);
             FrameRect(hdc, &s_aboutCardRc, g_brBorder);
 
@@ -2967,18 +3114,19 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             HFONT oldF = (HFONT)SelectObject(hdc, g_fontBold);
             SetTextColor(hdc, g_colCyan);
             RECT rHdr = { tx, s_aboutCardRc.top + 14, tr, s_aboutCardRc.top + 36 };
-            DrawTextW(hdc, L"Про програму · v" APP_VERSION, -1, &rHdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, LSTR(L"Про програму · v" APP_VERSION, L"About · v" APP_VERSION), -1, &rHdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             SelectObject(hdc, g_fontUi);
             SetTextColor(hdc, g_colMuted);
             RECT rDesc = { tx, s_aboutCardRc.top + 40, tr, s_aboutCardRc.top + 112 };
             DrawTextW(hdc,
-                L"Портативна утиліта у стилі Steam для масового створення папок зі списку чи через кому.",
+                LSTR(L"Портативна утиліта у стилі Steam для масового створення папок зі списку чи через кому.",
+                     L"Portable Steam-styled utility for batch folder creation from lists or comma-separated text."),
                 -1, &rDesc, DT_LEFT | DT_WORDBREAK);
 
             SetTextColor(hdc, g_colText);
             RECT rMeta = { tx, s_aboutCardRc.top + 116, tr, s_aboutCardRc.top + 136 };
-            DrawTextW(hdc, L"Апдейт: " APP_LAST_UPDATED, -1, &rMeta, DT_LEFT | DT_SINGLELINE);
+            DrawTextW(hdc, LSTR(L"Апдейт: " APP_LAST_UPDATED, L"Updated: " APP_LAST_UPDATED), -1, &rMeta, DT_LEFT | DT_SINGLELINE);
 
             SelectObject(hdc, g_fontBold);
             SetTextColor(hdc, g_colText);
@@ -3083,7 +3231,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     SetBkMode(dis->hDC, TRANSPARENT);
                     SetTextColor(dis->hDC, g_colText);
                     HFONT oldF = (HFONT)SelectObject(dis->hDC, g_fontUi);
-                    DrawTextW(dis->hDC, L"Змінити...", -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    DrawTextW(dis->hDC, LSTR(L"Змінити...", L"Change..."), -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                     SelectObject(dis->hDC, oldF);
                 } else {
                     bool isPrimary = (dis->CtlID == IDC_SET_OK || dis->CtlID == IDC_UPD_CHECK);
@@ -3161,7 +3309,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             } else if (id == IDC_UPD_CHECK) {
                 EnableWindow(s_sc.btnUpdCheck, FALSE);
                 EnableWindow(s_sc.btnUpdApply, FALSE);
-                SetWindowTextW(s_sc.lblUpdStatus, L"Перевірка оновлень...");
+                SetWindowTextW(s_sc.lblUpdStatus, LSTR(L"Перевірка оновлень...", L"Checking for updates..."));
                 UpdateWindow(s_sc.lblUpdStatus);
                 ManualThreadParam *mtp = (ManualThreadParam *)calloc(1, sizeof(ManualThreadParam));
                 if (mtp) {
@@ -3174,14 +3322,14 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                         free(mtp);
                         EnableWindow(s_sc.btnUpdCheck, TRUE);
                         EnableWindow(s_sc.btnUpdApply, TRUE);
-                        SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося запустити потік перевірки оновлень.");
+                        SetWindowTextW(s_sc.lblUpdStatus, LSTR(L"Не вдалося запустити потік перевірки оновлень.", L"Failed to start update check thread."));
                     }
                 }
             } else if (id == IDC_UPD_APPLY) {
                 EnableWindow(s_sc.btnUpdCheck, FALSE);
                 EnableWindow(s_sc.btnUpdApply, FALSE);
                     if (g_hasNewerUpdate && wcslen(g_remoteExeUrl) > 0) {
-                    SetWindowTextW(s_sc.lblUpdStatus, L"Завантаження нової версії .exe...");
+                    SetWindowTextW(s_sc.lblUpdStatus, LSTR(L"Завантаження нової версії .exe...", L"Downloading new .exe version..."));
                     UpdateWindow(s_sc.lblUpdStatus);
                     ApplyThreadParam *atp = (ApplyThreadParam *)calloc(1, sizeof(ApplyThreadParam));
                     if (atp) {
@@ -3197,11 +3345,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                             free(atp);
                             EnableWindow(s_sc.btnUpdCheck, TRUE);
                             EnableWindow(s_sc.btnUpdApply, TRUE);
-                            SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося запустити завантаження оновлення.");
+                            SetWindowTextW(s_sc.lblUpdStatus, LSTR(L"Не вдалося запустити завантаження оновлення.", L"Failed to start update download."));
                         }
                     }
                 } else {
-                    SetWindowTextW(s_sc.lblUpdStatus, L"Пошук та завантаження оновлення...");
+                    SetWindowTextW(s_sc.lblUpdStatus, LSTR(L"Пошук та завантаження оновлення...", L"Checking and downloading update..."));
                     UpdateWindow(s_sc.lblUpdStatus);
                     ManualThreadParam *mtp = (ManualThreadParam *)calloc(1, sizeof(ManualThreadParam));
                     if (mtp) {
@@ -3214,7 +3362,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                             free(mtp);
                             EnableWindow(s_sc.btnUpdCheck, TRUE);
                             EnableWindow(s_sc.btnUpdApply, TRUE);
-                            SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося запустити перевірку оновлень.");
+                            SetWindowTextW(s_sc.lblUpdStatus, LSTR(L"Не вдалося запустити перевірку оновлень.", L"Failed to start update check."));
                         }
                     }
                 }
@@ -3237,7 +3385,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
                 if (res->autoApply && res->hasNewer && wcslen(g_remoteExeUrl) > 0) {
                     if (s_sc.lblUpdStatus && IsWindow(s_sc.lblUpdStatus)) {
-                        SetWindowTextW(s_sc.lblUpdStatus, L"Завантаження нової версії .exe...");
+                        SetWindowTextW(s_sc.lblUpdStatus, LSTR(L"Завантаження нової версії .exe...", L"Downloading new .exe version..."));
                     }
                     ApplyThreadParam *atp = (ApplyThreadParam *)calloc(1, sizeof(ApplyThreadParam));
                     if (atp) {
@@ -3259,7 +3407,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 if (s_sc.lblUpdStatus && IsWindow(s_sc.lblUpdStatus)) {
                     if (res->autoApply && res->ok && !res->hasNewer) {
                         SetWindowTextW(s_sc.lblUpdStatus,
-                            L"У вас вже встановлена актуальна версія: v" APP_VERSION L". Оновлення не потрібне.");
+                            LSTR(L"У вас вже встановлена актуальна версія: v" APP_VERSION L". Оновлення не потрібне.",
+                                 L"You already have the latest version: v" APP_VERSION L". No update needed."));
                     } else {
                         SetWindowTextW(s_sc.lblUpdStatus, res->status);
                     }
@@ -3280,7 +3429,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             }
             if (batPath) free(batPath);
             if (s_sc.lblUpdStatus && IsWindow(s_sc.lblUpdStatus)) {
-                SetWindowTextW(s_sc.lblUpdStatus, L"Не вдалося завантажити файл оновлення (.exe). Спробуйте пізніше.");
+                SetWindowTextW(s_sc.lblUpdStatus,
+                    LSTR(L"Не вдалося завантажити файл оновлення (.exe). Спробуйте пізніше.",
+                         L"Failed to download update file (.exe). Please try again later."));
             }
             if (s_sc.btnUpdCheck && IsWindow(s_sc.btnUpdCheck)) EnableWindow(s_sc.btnUpdCheck, TRUE);
             if (s_sc.btnUpdApply && IsWindow(s_sc.btnUpdApply)) EnableWindow(s_sc.btnUpdApply, TRUE);
@@ -3326,7 +3477,7 @@ static void open_settings_dialog(void) {
     HWND dlg = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
         L"FolderCreatorSettingsWnd",
-        L"Налаштування — FolderCreator v" APP_VERSION,
+        LSTR(L"Налаштування — FolderCreator v" APP_VERSION, L"Settings — FolderCreator v" APP_VERSION),
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
         x, y, w, h,
         g_hwndMain, NULL, hInst, NULL
@@ -3372,6 +3523,101 @@ static LRESULT CALLBACK ListPreviewSubProc(HWND hwnd, UINT msg, WPARAM wParam, L
     return CallWindowProcW(g_origListProc, hwnd, msg, wParam, lParam);
 }
 
+static void populate_localized_combos(void) {
+    int delimSel = (int)SendMessageW(g_cmbDelim, CB_GETCURSEL, 0, 0);
+    if (delimSel < 0) delimSel = 0;
+    SendMessageW(g_cmbDelim, CB_RESETCONTENT, 0, 0);
+    SendMessageW(g_cmbDelim, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Авто-режим", L"Auto mode"));
+    SendMessageW(g_cmbDelim, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Список (рядки)", L"List (lines)"));
+    SendMessageW(g_cmbDelim, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Через кому", L"Comma-separated"));
+    SendMessageW(g_cmbDelim, CB_SETCURSEL, delimSel, 0);
+
+    int numSel = (int)SendMessageW(g_cmbNumMode, CB_GETCURSEL, 0, 0);
+    if (numSel < 0) numSel = 0;
+    SendMessageW(g_cmbNumMode, CB_RESETCONTENT, 0, 0);
+    SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Без нумерації", L"No numbering"));
+    SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Число з кроком (01, 02, 03...)", L"Number with step (01, 02, 03...)"));
+    SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Слово (текст без числа)", L"Word (static text without number)"));
+    SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Слово + число з кроком (Етап 01...)", L"Word + number with step (Stage 01...)"));
+    SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Перелік слів через кому з кроком", L"Comma-separated word list with step"));
+    SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Латинські літери (A, B, C...) з кроком", L"Latin letters (A, B, C...) with step"));
+    SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)LSTR(L"Українські літери (А, Б, В...) з кроком", L"Ukrainian letters (А, Б, В...) with step"));
+    SendMessageW(g_cmbNumMode, CB_SETCURSEL, numSel, 0);
+
+    int posSel = (int)SendMessageW(g_cmbPos, CB_GETCURSEL, 0, 0);
+    if (posSel < 0) posSel = 0;
+    SendMessageW(g_cmbPos, CB_RESETCONTENT, 0, 0);
+    SendMessageW(g_cmbPos, CB_ADDSTRING, 0, (LPARAM)LSTR(L"На початку (Префікс)", L"At start (Prefix)"));
+    SendMessageW(g_cmbPos, CB_ADDSTRING, 0, (LPARAM)LSTR(L"В кінці (Суфікс)", L"At end (Suffix)"));
+    SendMessageW(g_cmbPos, CB_SETCURSEL, posSel, 0);
+
+    int sepSel = (int)SendMessageW(g_cmbSep, CB_GETCURSEL, 0, 0);
+    if (sepSel < 0) sepSel = 0;
+    SendMessageW(g_cmbSep, CB_RESETCONTENT, 0, 0);
+    SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)LSTR(L"_ (підкреслення)", L"_ (underscore)"));
+    SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)LSTR(L"- (дефіс)", L"- (hyphen)"));
+    SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)LSTR(L"пробіл", L"space"));
+    SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)LSTR(L". (крапка)", L". (dot)"));
+    SendMessageW(g_cmbSep, CB_SETCURSEL, sepSel, 0);
+}
+
+static void apply_language_to_ui(void) {
+    if (!g_hwndMain) return;
+    g_suppressEvents = true;
+
+    SetWindowTextW(g_btnSettings, LSTR(L"Налаштування", L"Settings"));
+    SetWindowTextW(g_lblLeftHdr, LSTR(L"1. Вхідний список папок (стовпцем або через кому)", L"1. Input folder list (lines or comma-separated)"));
+    SetWindowTextW(g_btnSampleList, LSTR(L"Список", L"Sample"));
+    SetWindowTextW(g_btnSampleComma, LSTR(L"Через кому", L"Comma"));
+    SetWindowTextW(g_btnClear, LSTR(L"Очистити", L"Clear"));
+
+    SetWindowTextW(g_lblNumHdr, LSTR(L"2. Нумерація та вибір кроку", L"2. Numbering & Step"));
+    SetWindowTextW(g_lblNumMode, LSTR(L"Тип нумерації:", L"Numbering type:"));
+    SetWindowTextW(g_btnDelLayer, LSTR(L"Прибрати", L"Remove"));
+    SetWindowTextW(g_lblStart, LSTR(L"Початок:", L"Start:"));
+    SetWindowTextW(g_lblStep, LSTR(L"Крок:", L"Step:"));
+    SetWindowTextW(g_lblDigits, LSTR(L"Цифр:", L"Digits:"));
+    SetWindowTextW(g_lblWord, LSTR(L"Слово або слова через кому:", L"Word or comma-separated list:"));
+    SetWindowTextW(g_lblPos, LSTR(L"Позиція:", L"Position:"));
+    SetWindowTextW(g_lblSep, LSTR(L"Розділювач:", L"Separator:"));
+
+    wchar_t curWord[256] = L"";
+    GetWindowTextW(g_editWord, curWord, 255);
+    if (g_lang == 1 && wcscmp(curWord, L"Етап") == 0) {
+        SetWindowTextW(g_editWord, L"Stage");
+    } else if (g_lang == 0 && wcscmp(curWord, L"Stage") == 0) {
+        SetWindowTextW(g_editWord, L"Етап");
+    }
+
+    SetWindowTextW(g_lblRightHdr, LSTR(L"3. Вибір диска Windows та попередній перегляд", L"3. Windows Drive & Live Preview"));
+    SetWindowTextW(g_lblDrive, LSTR(L"Диск Windows:", L"Windows Drive:"));
+    SetWindowTextW(g_lblSubPath, LSTR(L"Тека на диску (шлях):", L"Target path on drive:"));
+    SetWindowTextW(g_btnBrowse, LSTR(L"Огляд...", L"Browse..."));
+    SetWindowTextW(g_lblPreviewHdr, LSTR(L"Перегляд (перетягуйте стовпці мишкою)", L"Preview (drag columns to reorder)"));
+    SetWindowTextW(g_btnAddRow, LSTR(L"+ Додати", L"+ Add"));
+    SetWindowTextW(g_btnDelRow, LSTR(L"Видалити", L"Delete"));
+    SetWindowTextW(g_btnResetEdits, LSTR(L"Скинути", L"Reset"));
+    SetWindowTextW(g_lblEditSel, LSTR(L"Редагувати вибрану:", L"Edit selected:"));
+    SetWindowTextW(g_btnOpenDir, LSTR(L"Відкрити теку", L"Open folder"));
+
+    populate_localized_combos();
+    populate_windows_drives();
+    refresh_layers_combo();
+
+    g_lastColOrderCount = -1;
+    g_suppressEvents = false;
+    rebuild_preview();
+
+    InvalidateRect(g_btnLangUk, NULL, TRUE);
+    InvalidateRect(g_btnLangEn, NULL, TRUE);
+    RedrawWindow(g_hwndMain, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+
+    if (s_hwndSettings && IsWindow(s_hwndSettings)) {
+        DestroyWindow(s_hwndSettings);
+        s_hwndSettings = NULL;
+    }
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE: {
@@ -3385,58 +3631,51 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_bmpLogoSm = create_alpha_bitmap_from_rc(hInst, 10, LOGO_SM_W, LOGO_SM_H);
             g_bmpLogoCard = create_alpha_bitmap_from_rc(hInst, 11, LOGO_CARD_W, LOGO_CARD_H);
 
-            // Top Header Consolidated Settings Button (without version number)
-            g_btnSettings = make_button(hwnd, L"Налаштування", IDC_BTN_SETTINGS);
+            // Top Header Language Buttons (UA / EN with flags) + Settings Button
+            g_btnLangUk = make_button(hwnd, L"UA", IDC_BTN_LANG_UK);
+            g_btnLangEn = make_button(hwnd, L"EN", IDC_BTN_LANG_EN);
+            g_btnSettings = make_button(hwnd, LSTR(L"Налаштування", L"Settings"), IDC_BTN_SETTINGS);
 
             // Left Controls
-            g_lblLeftHdr = make_label(hwnd, L"1. Вхідний список папок (стовпцем або через кому)", g_fontBold);
+            g_lblLeftHdr = make_label(hwnd, L"", g_fontBold);
             g_cmbDelim = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 140, 200, hwnd, (HMENU)IDC_CMB_DELIM, hInst, NULL);
-            SendMessageW(g_cmbDelim, CB_ADDSTRING, 0, (LPARAM)L"Авто-режим");
-            SendMessageW(g_cmbDelim, CB_ADDSTRING, 0, (LPARAM)L"Список (рядки)");
-            SendMessageW(g_cmbDelim, CB_ADDSTRING, 0, (LPARAM)L"Через кому");
+            SendMessageW(g_cmbDelim, CB_ADDSTRING, 0, (LPARAM)L"");
             SendMessageW(g_cmbDelim, CB_SETCURSEL, 0, 0);
 
-            g_btnSampleList = make_button(hwnd, L"Список", IDC_BTN_SAMPLE_LIST);
-            g_btnSampleComma = make_button(hwnd, L"Через кому", IDC_BTN_SAMPLE_COMMA);
-            g_btnClear = make_button(hwnd, L"Очистити", IDC_BTN_CLEAR);
+            g_btnSampleList = make_button(hwnd, L"", IDC_BTN_SAMPLE_LIST);
+            g_btnSampleComma = make_button(hwnd, L"", IDC_BTN_SAMPLE_COMMA);
+            g_btnClear = make_button(hwnd, L"", IDC_BTN_CLEAR);
 
             g_editInput = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", NULL,
                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_TABSTOP,
                 0, 0, 300, 200, hwnd, (HMENU)IDC_EDIT_INPUT, hInst, NULL);
 
-            g_lblNumHdr = make_label(hwnd, L"2. Нумерація та вибір кроку", g_fontBold);
-            g_lblNumPreview = make_label(hwnd, L"Приклад: Папка  ·  Папка", g_fontMono);
+            g_lblNumHdr = make_label(hwnd, L"", g_fontBold);
+            g_lblNumPreview = make_label(hwnd, L"", g_fontMono);
 
-            g_lblNumMode = make_label(hwnd, L"Тип нумерації:", g_fontUi);
+            g_lblNumMode = make_label(hwnd, L"", g_fontUi);
             g_cmbNumMode = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 260, 240, hwnd, (HMENU)IDC_CMB_NUM_MODE, hInst, NULL);
-            SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Без нумерації");
-            SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Число з кроком (01, 02, 03...)");
-            SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Слово (текст без числа)");
-            SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Слово + число з кроком (Етап 01...)");
-            SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Перелік слів через кому з кроком");
-            SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Латинські літери (A, B, C...) з кроком");
-            SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"Українські літери (А, Б, В...) з кроком");
+            SendMessageW(g_cmbNumMode, CB_ADDSTRING, 0, (LPARAM)L"");
             SendMessageW(g_cmbNumMode, CB_SETCURSEL, 0, 0);
 
             g_btnAddLayer = make_button(hwnd, L"+", IDC_BTN_ADD_LAYER);
 
-            g_lblLayers = make_label(hwnd, L"Шари (0):", g_fontUi);
+            g_lblLayers = make_label(hwnd, L"", g_fontUi);
             g_cmbLayers = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 160, 200, hwnd, (HMENU)IDC_CMB_LAYERS, hInst, NULL);
-            g_btnDelLayer = make_button(hwnd, L"Прибрати", IDC_BTN_DEL_LAYER);
-            refresh_layers_combo();
+            g_btnDelLayer = make_button(hwnd, L"", IDC_BTN_DEL_LAYER);
 
-            g_lblStart = make_label(hwnd, L"Початок:", g_fontUi);
+            g_lblStart = make_label(hwnd, L"", g_fontUi);
             g_editStart = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"1",
                 WS_CHILD | WS_VISIBLE | ES_NUMBER | WS_TABSTOP, 0, 0, 80, 24, hwnd, (HMENU)IDC_EDIT_START, hInst, NULL);
 
-            g_lblStep = make_label(hwnd, L"Крок:", g_fontUi);
+            g_lblStep = make_label(hwnd, L"", g_fontUi);
             g_editStep = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"1",
                 WS_CHILD | WS_VISIBLE | ES_NUMBER | WS_TABSTOP, 0, 0, 80, 24, hwnd, (HMENU)IDC_EDIT_STEP, hInst, NULL);
 
-            g_lblDigits = make_label(hwnd, L"Цифр:", g_fontUi);
+            g_lblDigits = make_label(hwnd, L"", g_fontUi);
             g_cmbDigits = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 80, 200, hwnd, (HMENU)IDC_CMB_DIGITS, hInst, NULL);
             SendMessageW(g_cmbDigits, CB_ADDSTRING, 0, (LPARAM)L"1 (1, 2)");
@@ -3445,43 +3684,39 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             SendMessageW(g_cmbDigits, CB_ADDSTRING, 0, (LPARAM)L"4 (0001)");
             SendMessageW(g_cmbDigits, CB_SETCURSEL, 1, 0);
 
-            g_lblWord = make_label(hwnd, L"Слово або слова через кому:", g_fontUi);
-            g_editWord = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Етап",
+            g_lblWord = make_label(hwnd, L"", g_fontUi);
+            g_editWord = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", LSTR(L"Етап", L"Stage"),
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, 0, 0, 300, 24, hwnd, (HMENU)IDC_EDIT_WORD, hInst, NULL);
 
-            g_lblPos = make_label(hwnd, L"Позиція:", g_fontUi);
+            g_lblPos = make_label(hwnd, L"", g_fontUi);
             g_cmbPos = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 140, 200, hwnd, (HMENU)IDC_CMB_POS, hInst, NULL);
-            SendMessageW(g_cmbPos, CB_ADDSTRING, 0, (LPARAM)L"На початку (Префікс)");
-            SendMessageW(g_cmbPos, CB_ADDSTRING, 0, (LPARAM)L"В кінці (Суфікс)");
+            SendMessageW(g_cmbPos, CB_ADDSTRING, 0, (LPARAM)L"");
             SendMessageW(g_cmbPos, CB_SETCURSEL, 0, 0);
 
-            g_lblSep = make_label(hwnd, L"Розділювач:", g_fontUi);
+            g_lblSep = make_label(hwnd, L"", g_fontUi);
             g_cmbSep = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 140, 200, hwnd, (HMENU)IDC_CMB_SEP, hInst, NULL);
-            SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)L"_ (підкреслення)");
-            SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)L"- (дефіс)");
-            SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)L"пробіл");
-            SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)L". (крапка)");
+            SendMessageW(g_cmbSep, CB_ADDSTRING, 0, (LPARAM)L"");
             SendMessageW(g_cmbSep, CB_SETCURSEL, 0, 0);
 
             // Right Controls
-            g_lblRightHdr = make_label(hwnd, L"3. Вибір диска Windows та попередній перегляд", g_fontBold);
-            g_lblDrive = make_label(hwnd, L"Диск Windows:", g_fontUi);
+            g_lblRightHdr = make_label(hwnd, L"", g_fontBold);
+            g_lblDrive = make_label(hwnd, L"", g_fontUi);
             g_cmbDrive = CreateWindowExW(0, L"COMBOBOX", NULL, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
                 0, 0, 150, 220, hwnd, (HMENU)IDC_CMB_DRIVE, hInst, NULL);
 
-            g_lblSubPath = make_label(hwnd, L"Тека на диску (шлях):", g_fontUi);
+            g_lblSubPath = make_label(hwnd, L"", g_fontUi);
             g_editSubPath = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Projects\\2026",
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, 0, 0, 280, 24, hwnd, (HMENU)IDC_EDIT_SUBPATH, hInst, NULL);
 
-            g_btnBrowse = make_button(hwnd, L"Огляд...", IDC_BTN_BROWSE);
-            g_lblTargetPath = make_label(hwnd, L"Цільовий шлях:", g_fontMono);
+            g_btnBrowse = make_button(hwnd, L"", IDC_BTN_BROWSE);
+            g_lblTargetPath = make_label(hwnd, L"", g_fontMono);
 
-            g_lblPreviewHdr = make_label(hwnd, L"Перегляд (перетягуйте стовпці мишкою)", g_fontBold);
-            g_btnAddRow = make_button(hwnd, L"+ Додати", IDC_BTN_ADD_ROW);
-            g_btnDelRow = make_button(hwnd, L"Видалити", IDC_BTN_DEL_ROW);
-            g_btnResetEdits = make_button(hwnd, L"Скинути", IDC_BTN_RESET_EDITS);
+            g_lblPreviewHdr = make_label(hwnd, L"", g_fontBold);
+            g_btnAddRow = make_button(hwnd, L"", IDC_BTN_ADD_ROW);
+            g_btnDelRow = make_button(hwnd, L"", IDC_BTN_DEL_ROW);
+            g_btnResetEdits = make_button(hwnd, L"", IDC_BTN_RESET_EDITS);
 
             g_listPreview = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, NULL,
                 WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_EDITLABELS | WS_TABSTOP,
@@ -3490,25 +3725,25 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP);
             g_origListProc = (WNDPROC)SetWindowLongPtrW(g_listPreview, GWLP_WNDPROC, (LONG_PTR)ListPreviewSubProc);
 
-            g_lblEditSel = make_label(hwnd, L"Редагувати вибрану:", g_fontUi);
+            g_lblEditSel = make_label(hwnd, L"", g_fontUi);
             g_editRowName = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, 0, 0, 300, 24, hwnd, (HMENU)IDC_EDIT_ROW_NAME, hInst, NULL);
             EnableWindow(g_editRowName, FALSE);
 
-            g_lblStatus = make_label(hwnd, L"Готово до створення", g_fontUi);
-            g_btnOpenDir = make_button(hwnd, L"Відкрити теку", IDC_BTN_OPEN_DIR);
+            g_lblStatus = make_label(hwnd, L"", g_fontUi);
+            g_btnOpenDir = make_button(hwnd, L"", IDC_BTN_OPEN_DIR);
             EnableWindow(g_btnOpenDir, FALSE);
-            g_btnCreate = make_button(hwnd, L"Створити", IDC_BTN_CREATE);
+            g_btnCreate = make_button(hwnd, L"", IDC_BTN_CREATE);
 
             apply_fonts_to_all();
-            populate_windows_drives();
 
             g_suppressEvents = true;
             SetWindowTextW(g_editInput,
-                L"Документи\r\nФото_зйомка\r\nВідео_оригінали\r\nМонтаж\r\nГрафіка_і_титри\r\nАудіо_доріжки\r\nФінальний_рендер");
+                LSTR(L"Документи\r\nФото_зйомка\r\nВідео_оригінали\r\nМонтаж\r\nГрафіка_і_титри\r\nАудіо_доріжки\r\nФінальний_рендер",
+                     L"Documents\r\nPhoto_Shoot\r\nRaw_Video\r\nEditing\r\nGraphics_Titles\r\nAudio_Tracks\r\nFinal_Render"));
             g_suppressEvents = false;
 
-            rebuild_preview();
+            apply_language_to_ui();
 
             RECT rc;
             GetClientRect(hwnd, &rc);
@@ -3766,7 +4001,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int code = HIWORD(wParam);
             if (g_suppressEvents) break;
 
-            if (id == IDC_BTN_SETTINGS) {
+            if (id == IDC_BTN_LANG_UK) {
+                if (g_lang != 0) {
+                    g_lang = 0;
+                    save_ini_settings();
+                    apply_language_to_ui();
+                }
+            } else if (id == IDC_BTN_LANG_EN) {
+                if (g_lang != 1) {
+                    g_lang = 1;
+                    save_ini_settings();
+                    apply_language_to_ui();
+                }
+            } else if (id == IDC_BTN_SETTINGS) {
                 open_settings_dialog();
             } else if (id == IDC_EDIT_INPUT && code == EN_CHANGE) {
                 clear_manual_state();
@@ -3778,11 +4025,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     wchar_t *curr = get_window_text_alloc(g_editWord);
                     if (m == 4 && wcschr(curr, L',') == NULL) {
                         g_suppressEvents = true;
-                        SetWindowTextW(g_editWord, L"Січень, Лютий, Березень, Квітень, Травень, Червень");
+                        SetWindowTextW(g_editWord, LSTR(
+                            L"Січень, Лютий, Березень, Квітень, Травень, Червень",
+                            L"January, February, March, April, May, June"));
                         g_suppressEvents = false;
                     } else if ((m == 2 || m == 3) && wcschr(curr, L',') != NULL) {
                         g_suppressEvents = true;
-                        SetWindowTextW(g_editWord, L"Етап");
+                        SetWindowTextW(g_editWord, LSTR(L"Етап", L"Stage"));
                         g_suppressEvents = false;
                     }
                     free(curr);
@@ -3871,7 +4120,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_suppressEvents = true;
                 SendMessageW(g_cmbDelim, CB_SETCURSEL, 0, 0);
                 SetWindowTextW(g_editInput,
-                    L"Документи\r\nФото_зйомка\r\nВідео_оригінали\r\nМонтаж\r\nГрафіка_і_титри\r\nАудіо_доріжки\r\nФінальний_рендер");
+                    LSTR(L"Документи\r\nФото_зйомка\r\nВідео_оригінали\r\nМонтаж\r\nГрафіка_і_титри\r\nАудіо_доріжки\r\nФінальний_рендер",
+                         L"Documents\r\nPhoto_Shoot\r\nRaw_Video\r\nEditing\r\nGraphics_Titles\r\nAudio_Tracks\r\nFinal_Render"));
                 g_suppressEvents = false;
                 rebuild_preview();
             } else if (id == IDC_BTN_SAMPLE_COMMA) {
@@ -3879,7 +4129,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_suppressEvents = true;
                 SendMessageW(g_cmbDelim, CB_SETCURSEL, 0, 0);
                 SetWindowTextW(g_editInput,
-                    L"Бриф, Дослідження, Концепти, Дизайн_Головної, Типографіка, Брендбук, Файли_друку, Веб_експорт");
+                    LSTR(L"Бриф, Дослідження, Концепти, Дизайн_Головної, Типографіка, Брендбук, Файли_друку, Веб_експорт",
+                         L"Brief, Research, Concepts, Homepage_Design, Typography, Brandbook, Print_Files, Web_Export"));
                 g_suppressEvents = false;
                 rebuild_preview();
             } else if (id == IDC_BTN_CLEAR) {
@@ -3895,7 +4146,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (next) {
                     g_extraNames = next;
                     wchar_t defName[64];
-                    _snwprintf(defName, 63, L"Нова_папка_%02d", g_rowCount + 1);
+                    _snwprintf(defName, 63, LSTR(L"Нова_папка_%02d", L"New_Folder_%02d"), g_rowCount + 1);
                     g_extraNames[g_extraCount++] = wdup(defName);
                     g_selectedRow = g_rowCount;
                     rebuild_preview();
